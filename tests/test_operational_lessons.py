@@ -5,7 +5,6 @@ import pytest
 from src.agents.registry import AgentRegistry
 from src.core.repositories.cron_job import CronJobRepository
 from src.core.repositories.prompts import PromptsRepository
-from src.core.repositories.settings import SettingsRepository
 from src.services.system import SystemService
 
 CAL_TOOL = "google_list_calendars"
