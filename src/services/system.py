@@ -1065,3 +1065,217 @@ class SystemService:
         except Exception as e:
             logger.error(f"Error updating soul prompt: {e}")
             return {"success": False, "error": str(e)}
+
+    # ---- Operational lessons consolidation ----
+
+    _CONSOLIDATION_FINGERPRINT_KEY = "system.operational_lessons_fingerprint"
+    _MAX_RELOCATE_MOVES = 25
+
+    def _consolidation_snapshot(self) -> Dict[str, Any]:
+        """Read memory, soul and all agents (live tool assignments included)."""
+        from src.agents.registry import AgentRegistry
+        from src.core.repositories.prompts import PromptsRepository
+
+        prompts = PromptsRepository(self._db_manager)
+        agents = AgentRegistry(self._db_manager).get_all_agents()
+        return {
+            "memory": prompts.get_value("memory") or "",
+            "soul": prompts.get_value("soul") or "",
+            "agents": agents,
+        }
+
+    @staticmethod
+    def _fingerprint(memory: str, soul: str, agents: List[Any]) -> str:
+        """Hash everything the consolidation job looks at."""
+        payload = {
+            "memory": memory,
+            "soul": soul,
+            "agents": [
+                {
+                    "name": a.name,
+                    "enabled": bool(a.enabled),
+                    "backstory": a.backstory,
+                    "tools": sorted(a.tools or []),
+                }
+                for a in sorted(agents, key=lambda a: a.name)
+            ],
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _save_fingerprint(self, fingerprint: str) -> None:
+        from src.core.repositories.settings import SettingsRepository
+
+        SettingsRepository(self._db_manager).set(
+            self._CONSOLIDATION_FINGERPRINT_KEY,
+            fingerprint,
+            description="Internal: hash of memory/soul/agents at the last operational-lessons run.",
+        )
+
+    def get_consolidation_context(self, force: bool = False) -> Dict[str, Any]:
+        """Return memory, soul and agent backstories/tools for the consolidation job.
+
+        Deterministic, no LLM. When memory, soul and agents are unchanged since the
+        last run (and ``force`` is false) it returns ``items == []`` so the recipe's
+        ``skip_remaining_if_empty`` guard stops the job without any LLM call.
+
+        The fingerprint is saved here, before the LLM steps run, on purpose: saving it
+        only after a relocate would make every "nothing to move" run repeat on
+        unchanged inputs and waste tokens. The trade-off is that a run which fails at
+        step 2 or 3 is skipped until memory, soul or agents change (the nightly memory
+        job usually changes memory within a day) or until ``force=true`` is used.
+        """
+        if not self._db_manager:
+            return {"success": False, "error": "Database not available", "items": []}
+        try:
+            from src.core.repositories.settings import SettingsRepository
+            from src.core.tools.metadata import get_tool_metadata
+
+            snap = self._consolidation_snapshot()
+            fingerprint = self._fingerprint(snap["memory"], snap["soul"], snap["agents"])
+            stored = SettingsRepository(self._db_manager).get(self._CONSOLIDATION_FINGERPRINT_KEY)
+
+            if not force and stored == fingerprint:
+                return {"success": True, "unchanged": True, "total": 0, "items": []}
+
+            items = [ln for ln in snap["memory"].splitlines() if ln.strip()]
+            agents_out = []
+            for a in snap["agents"]:
+                if not a.enabled:
+                    continue
+                tools = []
+                for t in a.tools or []:
+                    meta = get_tool_metadata(t)
+                    tools.append({"name": t, "description": meta.description if meta else ""})
+                agents_out.append(
+                    {
+                        "name": a.name,
+                        "role": a.role,
+                        "goal": a.goal,
+                        "backstory": a.backstory,
+                        "tools": tools,
+                    }
+                )
+
+            self._save_fingerprint(fingerprint)
+            return {
+                "success": True,
+                "unchanged": False,
+                "total": len(items),
+                "items": items,
+                "soul": snap["soul"],
+                "agents": agents_out,
+            }
+        except Exception as e:
+            logger.error(f"Error building consolidation context: {e}", exc_info=True)
+            return {"success": False, "error": str(e), "items": []}
+
+    def relocate_memory_facts(self, moves: List[Any]) -> Dict[str, Any]:
+        """Move tool-specific memory facts to the end of the owning agent's backstory.
+
+        Every move is validated in code: the agent must exist and be enabled, all
+        ``related_tools`` must be assigned to it, and ``memory_excerpt`` must occur
+        verbatim in the memory prompt. Backstories are only ever appended to, and an
+        addition may not be longer than the memory line it replaces. ``agent_name`` of
+        ``"soul"`` or ``"memory"`` with no addition drops a memory line that duplicates
+        the soul prompt or another memory line.
+        """
+        if not self._db_manager:
+            return {"success": False, "error": "Database not available"}
+        try:
+            import re
+
+            from src.agents.registry import AgentRegistry
+            from src.core.repositories.prompts import PromptsRepository
+
+            registry = AgentRegistry(self._db_manager)
+            prompts = PromptsRepository(self._db_manager)
+            memory = prompts.get_value("memory") or ""
+            memory_before = len(memory)
+            tokens_before = count_tokens(memory) if memory else 0
+            applied: List[Dict[str, Any]] = []
+            rejected: List[Dict[str, Any]] = []
+            backstories: Dict[str, str] = {}
+
+            def _get(m: Any, key: str, default: Any = None) -> Any:
+                return m.get(key, default) if isinstance(m, dict) else getattr(m, key, default)
+
+            for move in list(moves or [])[: self._MAX_RELOCATE_MOVES]:
+                agent_name = _get(move, "agent_name") or ""
+                excerpt = _get(move, "memory_excerpt") or ""
+                tools = list(_get(move, "related_tools") or [])
+                addition = (_get(move, "backstory_addition") or "").strip()
+                summary = {"agent": agent_name, "excerpt": excerpt[:80]}
+
+                if not excerpt or excerpt not in memory:
+                    rejected.append({**summary, "reason": "excerpt not found in memory"})
+                    continue
+
+                if agent_name not in ("soul", "memory"):
+                    agent = registry.get_agent_by_name(agent_name)
+                    if not agent or not agent.enabled:
+                        rejected.append({**summary, "reason": "unknown or disabled agent"})
+                        continue
+                    missing = [t for t in tools if t not in (agent.tools or [])]
+                    if not tools or missing:
+                        rejected.append(
+                            {
+                                **summary,
+                                "reason": f"tools not all owned by agent: {missing or 'none given'}",
+                            }
+                        )
+                        continue
+                    if addition and len(addition) > len(excerpt):
+                        # Moving must never grow the total text.
+                        rejected.append(
+                            {
+                                **summary,
+                                "reason": "addition longer than the memory line it replaces",
+                            }
+                        )
+                        continue
+                    if addition:
+                        current = backstories.get(agent_name, agent.backstory or "")
+                        line = "- " + addition.lstrip("-•* ").strip()
+                        if line.lstrip("- ") not in current:
+                            current = current + "\n" + line
+                            registry.update_agent(agent.id, {"backstory": current})
+                        backstories[agent_name] = current
+                elif addition:
+                    rejected.append({**summary, "reason": "soul/memory drops cannot add text"})
+                    continue
+
+                remaining = memory.replace(excerpt, "", 1)
+                if agent_name == "memory":
+                    # Only drop a line that is fully contained in a line we keep, so
+                    # no information is lost and the more complete line survives.
+                    core = excerpt.strip().lstrip("-•* ").strip()
+                    if core and core not in remaining:
+                        rejected.append(
+                            {**summary, "reason": "line is not contained in another memory line"}
+                        )
+                        continue
+                memory = remaining
+                applied.append(summary)
+
+            if applied:
+                # Tidy lines left empty (or with a bare bullet) by the removals.
+                memory = re.sub(r"(?m)^[ \t]*[-*•]?[ \t]*$", "", memory)
+                memory = re.sub(r"\n{3,}", "\n\n", memory).strip()
+                prompts.set("memory", memory)
+
+            snap = self._consolidation_snapshot()
+            self._save_fingerprint(self._fingerprint(snap["memory"], snap["soul"], snap["agents"]))
+
+            return {
+                "success": True,
+                "applied": applied,
+                "rejected": rejected,
+                "memory_chars_before": memory_before,
+                "memory_chars_after": len(snap["memory"]),
+                "memory_tokens_saved": tokens_before
+                - (count_tokens(snap["memory"]) if snap["memory"] else 0),
+            }
+        except Exception as e:
+            logger.error(f"Error relocating memory facts: {e}", exc_info=True)
+            return {"success": False, "error": str(e)}
