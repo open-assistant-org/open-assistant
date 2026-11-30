@@ -84,10 +84,12 @@ from src.models.monitoring import (
     CleanTmpDirRequest,
     CompactMessagesRequest,
     FetchLogsRequest,
+    GetConsolidationContextRequest,
     GetConversationTextRequest,
     GetPromptRequest,
     IndexMemoryFactsRequest,
     RecallConversationMemoryRequest,
+    RelocateMemoryFactsRequest,
     UpdateMemoryPromptRequest,
     UpdateSoulPromptRequest,
 )
@@ -1930,6 +1932,46 @@ def define_system_tools():
                     "and removed rows."
                 ),
                 parameters_model=CompactMessagesRequest,
+            ),
+            executor=None,
+            service_name="system",
+            requires_auth=False,
+        )
+    )
+
+    # System: Operational lessons consolidation (read context)
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="system_get_consolidation_context",
+                description=(
+                    "Read the memory prompt, soul prompt and every enabled agent's backstory "
+                    "with its currently assigned tools. Used by the operational-lessons "
+                    "consolidation job. Returns no items when nothing changed since the last "
+                    "run (unless force=true)."
+                ),
+                parameters_model=GetConsolidationContextRequest,
+            ),
+            executor=None,
+            service_name="system",
+            requires_auth=False,
+        )
+    )
+
+    # System: Operational lessons consolidation (apply moves)
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="system_relocate_memory_facts",
+                description=(
+                    "Move tool-specific facts out of the memory prompt into the END of the "
+                    "backstory of the agent that owns all the related tools. Each move is "
+                    "validated: the agent must exist and be enabled, every related tool must be "
+                    "assigned to it, and memory_excerpt must exist verbatim in memory. Existing "
+                    "backstory text is never modified, only appended to. Pass agent_name='soul' "
+                    "with no addition to just drop a memory line that duplicates the soul prompt."
+                ),
+                parameters_model=RelocateMemoryFactsRequest,
             ),
             executor=None,
             service_name="system",

@@ -146,6 +146,48 @@ class CompactMessagesRequest(BaseModel):
     )
 
 
+class GetConsolidationContextRequest(BaseModel):
+    """Request model for reading the operational-lessons consolidation context."""
+
+    force: bool = Field(
+        default=False,
+        description=(
+            "Return the full context even if memory, soul and agents are unchanged "
+            "since the last consolidation run."
+        ),
+    )
+
+
+class MemoryMove(BaseModel):
+    """One memory fact to move out of the memory prompt."""
+
+    agent_name: str = Field(
+        ...,
+        description="Name of the agent whose backstory should receive the lesson, or 'soul' to just drop a line that duplicates the soul prompt.",
+    )
+    memory_excerpt: str = Field(
+        ...,
+        min_length=1,
+        description="Exact text copied verbatim from the memory prompt that should be removed from it.",
+    )
+    related_tools: List[str] = Field(
+        default_factory=list,
+        description="Tools the fact concerns. Every one must currently be assigned to agent_name.",
+    )
+    backstory_addition: Optional[str] = Field(
+        default=None,
+        description="Concise lesson to append to the END of the agent backstory. Omit if the backstory already covers the fact.",
+    )
+
+
+class RelocateMemoryFactsRequest(BaseModel):
+    """Request model for moving tool-specific memory facts into agent backstories."""
+
+    moves: List[MemoryMove] = Field(
+        ..., description="Moves to apply. Invalid moves are rejected and reported."
+    )
+
+
 class HealthCheckResult(BaseModel):
     """Health check result model."""
 

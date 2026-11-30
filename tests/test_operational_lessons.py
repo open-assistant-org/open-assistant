@@ -1,0 +1,179 @@
+"""Tests for the operational-lessons consolidation job (memory -> agent backstories)."""
+
+import pytest
+
+from src.agents.registry import AgentRegistry
+from src.core.repositories.cron_job import CronJobRepository
+from src.core.repositories.prompts import PromptsRepository
+from src.core.repositories.settings import SettingsRepository
+from src.services.system import SystemService
+
+CAL_TOOL = "google_list_calendars"
+CAL_LINE = "When listing calendar events always pass calendarId primary"
+GENERAL_LINE = "User name is Alex, timezone Europe/Brussels"
+
+
+@pytest.fixture
+def env(clean_temp_db):
+    registry = AgentRegistry(clean_temp_db)
+    prompts = PromptsRepository(clean_temp_db)
+    svc = SystemService(db_manager=clean_temp_db)
+    owner = next(a for a in registry.get_all_agents() if CAL_TOOL in a.tools and a.enabled)
+    other = next(a for a in registry.get_all_agents() if CAL_TOOL not in a.tools and a.enabled)
+    prompts.set("memory", f"{GENERAL_LINE}\n- {CAL_LINE}\n")
+    return svc, registry, prompts, owner, other, clean_temp_db
+
+
+def _move(owner, **kw):
+    base = {
+        "agent_name": owner.name,
+        "memory_excerpt": CAL_LINE,
+        "related_tools": [CAL_TOOL],
+        "backstory_addition": "Always pass calendarId primary to calendar list tools.",
+    }
+    base.update(kw)
+    return base
+
+
+def test_context_lists_agents_with_live_tools(env):
+    svc, registry, _, owner, other, _ = env
+    ctx = svc.get_consolidation_context()
+    assert ctx["success"] and ctx["total"] == 2
+    by_name = {a["name"]: a for a in ctx["agents"]}
+    assert CAL_TOOL in [t["name"] for t in by_name[owner.name]["tools"]]
+
+    registry.assign_tool_to_agent(CAL_TOOL, other.name)
+    ctx = svc.get_consolidation_context()  # changed -> full context again
+    by_name = {a["name"]: a for a in ctx["agents"]}
+    assert CAL_TOOL in [t["name"] for t in by_name[other.name]["tools"]]
+    assert CAL_TOOL not in [t["name"] for t in by_name[owner.name]["tools"]]
+
+
+def test_unchanged_run_is_skipped_and_changes_retrigger(env):
+    svc, registry, prompts, owner, other, _ = env
+    assert svc.get_consolidation_context()["items"]
+    again = svc.get_consolidation_context()
+    assert again["unchanged"] is True and again["items"] == []
+    assert svc.get_consolidation_context(force=True)["items"]
+
+    prompts.set("memory", "Something new")
+    assert svc.get_consolidation_context()["items"]
+    assert svc.get_consolidation_context()["items"] == []
+
+    registry.assign_tool_to_agent(CAL_TOOL, other.name)
+    assert svc.get_consolidation_context()["items"]
+
+
+def test_relocate_appends_to_end_and_removes_from_memory(env):
+    svc, registry, prompts, owner, *_ = env
+    old = registry.get_agent_by_name(owner.name).backstory
+    res = svc.relocate_memory_facts([_move(owner)])
+    assert len(res["applied"]) == 1 and not res["rejected"]
+    new = registry.get_agent_by_name(owner.name).backstory
+    assert new.startswith(old)
+    assert new[len(old) :] == "\n- Always pass calendarId primary to calendar list tools."
+    memory = prompts.get_value("memory")
+    assert CAL_LINE not in memory and GENERAL_LINE in memory
+    assert "\n-" not in memory.strip()[-3:]  # no dangling bullet
+
+
+def test_relocate_is_idempotent_and_skips_next_run(env):
+    svc, registry, _, owner, *_ = env
+    svc.get_consolidation_context()
+    svc.relocate_memory_facts([_move(owner)])
+    assert svc.get_consolidation_context()["items"] == []  # own changes don't retrigger
+    backstory = registry.get_agent_by_name(owner.name).backstory
+    res = svc.relocate_memory_facts([_move(owner)])  # excerpt is gone now
+    assert res["rejected"] and registry.get_agent_by_name(owner.name).backstory == backstory
+
+
+def test_duplicate_only_move_just_removes_line(env):
+    svc, registry, prompts, owner, *_ = env
+    old = registry.get_agent_by_name(owner.name).backstory
+    res = svc.relocate_memory_facts([_move(owner, backstory_addition=None)])
+    assert len(res["applied"]) == 1
+    assert registry.get_agent_by_name(owner.name).backstory == old
+    assert CAL_LINE not in prompts.get_value("memory")
+
+
+def test_same_lesson_not_appended_twice(env):
+    svc, registry, prompts, owner, *_ = env
+    svc.relocate_memory_facts([_move(owner)])
+    prompts.set("memory", f"- {CAL_LINE}")
+    backstory = registry.get_agent_by_name(owner.name).backstory
+    svc.relocate_memory_facts([_move(owner)])
+    assert registry.get_agent_by_name(owner.name).backstory == backstory
+
+
+def test_rejected_moves(env):
+    svc, registry, prompts, owner, other, _ = env
+    before = prompts.get_value("memory")
+    res = svc.relocate_memory_facts(
+        [
+            _move(other),  # tool not owned by that agent
+            _move(owner, related_tools=[CAL_TOOL, "no_such_tool"]),  # partially owned
+            _move(owner, related_tools=[]),  # no tools given
+            _move(owner, memory_excerpt="not in memory"),
+            _move(owner, agent_name="ghost"),
+            _move(owner, agent_name="soul"),  # soul cannot receive text
+        ]
+    )
+    assert res["applied"] == [] and len(res["rejected"]) == 6
+    assert prompts.get_value("memory") == before
+
+
+def test_disabled_agent_rejected(env):
+    svc, registry, _, owner, *_ = env
+    registry.toggle_agent(owner.id, False)
+    res = svc.relocate_memory_facts([_move(owner)])
+    assert res["rejected"][0]["reason"] == "unknown or disabled agent"
+
+
+def test_soul_duplicate_line_is_dropped(env):
+    svc, _, prompts, *_ = env
+    res = svc.relocate_memory_facts(
+        [{"agent_name": "soul", "memory_excerpt": GENERAL_LINE, "backstory_addition": None}]
+    )
+    assert len(res["applied"]) == 1
+    assert GENERAL_LINE not in prompts.get_value("memory")
+
+
+def test_seeded_job_and_system_agent(clean_temp_db):
+    job = CronJobRepository(clean_temp_db).get_job("cron-system-operational-lessons")
+    assert job["cron_expression"] == "17 4 */5 * *" and job["enabled"]
+    steps = job["steps"]
+    assert [s["order"] for s in steps] == [1, 2, 3]
+    assert steps[0]["tool_name"] == "system_get_consolidation_context"
+    assert steps[0]["skip_remaining_if_empty"] is True
+    assert steps[1]["skip_remaining_if_output_contains"] == "NO_CONSOLIDATION_NEEDED"
+    assert steps[2]["tool_name"] == "system_relocate_memory_facts"
+    system = AgentRegistry(clean_temp_db).get_agent_by_name("system")
+    assert system.tools.count("system_get_consolidation_context") == 1
+    assert system.tools.count("system_relocate_memory_facts") == 1
+    assert system.backstory.startswith("You are the system introspection agent")
+
+
+def test_skip_guard_trips_on_unchanged_output(env):
+    from src.services.cron_job import _evaluate_skip_guards
+
+    svc, *_ = env
+    step = {"skip_remaining_if_empty": True}
+    full = {"success": True, "result": svc.get_consolidation_context()}
+    assert _evaluate_skip_guards(step, full) is None
+    unchanged = {"success": True, "result": svc.get_consolidation_context()}
+    assert _evaluate_skip_guards(step, unchanged) == "no_data"
+
+
+def test_verbose_addition_rejected_and_memory_dup_dropped(env):
+    svc, registry, prompts, owner, *_ = env
+    long = "x" * (len(CAL_LINE) + 1)
+    res = svc.relocate_memory_facts([_move(owner, backstory_addition=long)])
+    assert res["rejected"] and CAL_LINE in prompts.get_value("memory")
+
+    prompts.set("memory", f"{GENERAL_LINE}\n- {CAL_LINE}\n- {CAL_LINE}")
+    res = svc.relocate_memory_facts(
+        [{"agent_name": "memory", "memory_excerpt": f"\n- {CAL_LINE}", "related_tools": []}]
+    )
+    assert len(res["applied"]) == 1
+    assert prompts.get_value("memory").count(CAL_LINE) == 1
+    assert res["memory_tokens_saved"] > 0

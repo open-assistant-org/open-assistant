@@ -794,6 +794,10 @@ class ToolExecutor:
             return await self._offload(service.clean_tmp_dir, **arguments)
         elif tool_name == "system_compact_messages":
             return await self._offload(service.compact_messages, **arguments)
+        elif tool_name == "system_get_consolidation_context":
+            return await self._offload(service.get_consolidation_context, **arguments)
+        elif tool_name == "system_relocate_memory_facts":
+            return await self._offload(service.relocate_memory_facts, **arguments)
         elif tool_name == "memory_recall":
             return await self._offload(service.recall_conversation_memory, **arguments)
 

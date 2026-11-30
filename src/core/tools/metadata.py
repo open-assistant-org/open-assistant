@@ -809,6 +809,18 @@ TOOL_METADATA: Dict[str, ToolMetadata] = {
         description="Search past conversation messages and indexed memory facts to recall information",
         category="system",
     ),
+    "system_get_consolidation_context": ToolMetadata(
+        name="system_get_consolidation_context",
+        display_name="Get Consolidation Context",
+        description="Read memory, soul and agent backstories/tools to find memory facts that belong in an agent backstory",
+        category="system",
+    ),
+    "system_relocate_memory_facts": ToolMetadata(
+        name="system_relocate_memory_facts",
+        display_name="Relocate Memory Facts",
+        description="Move tool-specific memory facts into the end of the owning agent's backstory",
+        category="system",
+    ),
     "system_update_soul_prompt": ToolMetadata(
         name="system_update_soul_prompt",
         display_name="Update Soul",
@@ -1073,6 +1085,8 @@ def get_tool_service(tool_name: str) -> str:
         "system_get_prompt",
         "system_update_memory_prompt",
         "system_update_soul_prompt",
+        "system_get_consolidation_context",
+        "system_relocate_memory_facts",
         "create_cron_job",
         "list_cron_jobs",
         "get_cron_job",
