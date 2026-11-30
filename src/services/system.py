@@ -1118,6 +1118,12 @@ class SystemService:
         Deterministic, no LLM. When memory, soul and agents are unchanged since the
         last run (and ``force`` is false) it returns ``items == []`` so the recipe's
         ``skip_remaining_if_empty`` guard stops the job without any LLM call.
+
+        The fingerprint is saved here, before the LLM steps run, on purpose: saving it
+        only after a relocate would make every "nothing to move" run repeat on
+        unchanged inputs and waste tokens. The trade-off is that a run which fails at
+        step 2 or 3 is skipped until memory, soul or agents change (the nightly memory
+        job usually changes memory within a day) or until ``force=true`` is used.
         """
         if not self._db_manager:
             return {"success": False, "error": "Database not available", "items": []}
@@ -1239,7 +1245,17 @@ class SystemService:
                     rejected.append({**summary, "reason": "soul/memory drops cannot add text"})
                     continue
 
-                memory = memory.replace(excerpt, "", 1)
+                remaining = memory.replace(excerpt, "", 1)
+                if agent_name == "memory":
+                    # Only drop a line that is fully contained in a line we keep, so
+                    # no information is lost and the more complete line survives.
+                    core = excerpt.strip().lstrip("-•* ").strip()
+                    if core and core not in remaining:
+                        rejected.append(
+                            {**summary, "reason": "line is not contained in another memory line"}
+                        )
+                        continue
+                memory = remaining
                 applied.append(summary)
 
             if applied:

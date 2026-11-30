@@ -176,3 +176,23 @@ def test_verbose_addition_rejected_and_memory_dup_dropped(env):
     assert len(res["applied"]) == 1
     assert prompts.get_value("memory").count(CAL_LINE) == 1
     assert res["memory_tokens_saved"] > 0
+
+
+def test_memory_drop_keeps_the_more_complete_line(env):
+    svc, _, prompts, *_ = env
+    partial = "calendarId primary"
+    prompts.set("memory", f"- {CAL_LINE}\n- {partial}")
+
+    # LLM mistakenly offers the COMPLETE line as the duplicate: rejected, nothing lost.
+    res = svc.relocate_memory_facts(
+        [{"agent_name": "memory", "memory_excerpt": f"- {CAL_LINE}", "related_tools": []}]
+    )
+    assert res["applied"] == [] and "not contained" in res["rejected"][0]["reason"]
+    assert CAL_LINE in prompts.get_value("memory")
+
+    # Dropping the contained partial line is fine; the complete line stays.
+    res = svc.relocate_memory_facts(
+        [{"agent_name": "memory", "memory_excerpt": f"- {partial}", "related_tools": []}]
+    )
+    assert len(res["applied"]) == 1
+    assert prompts.get_value("memory") == f"- {CAL_LINE}"

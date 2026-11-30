@@ -55,6 +55,7 @@ The goal is NO duplicated information anywhere and fewer tokens in the always-lo
 Keep in memory: user identity, IDs, contacts, preferences, anything general, ambiguous, or spanning tools of different agents.
 Rules: copy memory_excerpt EXACTLY from an item; related_tools must be exact tool names; never rewrite existing backstory text.
 
+At most 25 moves are applied per run, so list the most valuable first.
 If nothing qualifies, respond with exactly NO_CONSOLIDATION_NEEDED.
 Otherwise respond with ONLY a JSON list: [{"agent_name": "...", "memory_excerpt": "...", "related_tools": ["..."], "backstory_addition": "... or null"}]',
             'uses_variable',   'context',
