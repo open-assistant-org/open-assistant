@@ -196,3 +196,121 @@ def test_memory_drop_keeps_the_more_complete_line(env):
     )
     assert len(res["applied"]) == 1
     assert prompts.get_value("memory") == f"- {CAL_LINE}"
+
+
+# --- Tool guard: the LLM steps must not be able to rewrite memory directly ---
+
+
+def _tool(name):
+    return {"type": "function", "function": {"name": name}}
+
+
+def test_restrict_tools_semantics():
+    from src.services.message_handler import MessageHandler
+
+    tools = [_tool("system_update_memory_prompt"), _tool("system_get_prompt"), _tool("ask_user")]
+    assert MessageHandler._restrict_tools(tools, None) == tools
+    assert MessageHandler._restrict_tools(tools, []) == []
+    kept = MessageHandler._restrict_tools(tools, ["system_get_prompt"])
+    assert [t["function"]["name"] for t in kept] == ["system_get_prompt"]
+
+
+@pytest.mark.asyncio
+async def test_allowed_tools_reach_the_message_handler(clean_temp_db):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.services.cron_job import CronJobService
+
+    handler = MagicMock()
+    handler.handle_message = AsyncMock(
+        return_value={
+            "response": "NO_CONSOLIDATION_NEEDED",
+            "skills_used": [],
+            "tools_executed": [],
+            "iterations": 1,
+            "stuck_detected": False,
+        }
+    )
+    svc = CronJobService(
+        CronJobRepository(clean_temp_db), tool_executor=MagicMock(), message_handler=handler
+    )
+    job = {"job_id": "j", "name": "j", "required_skills": ["system"]}
+    await svc._run_message_handler_job(job, MagicMock(), prompt="p", allowed_tools=[])
+    meta = handler.handle_message.await_args.kwargs["metadata"]
+    assert meta["allowed_tools"] == []
+
+    await svc._run_message_handler_job(job, MagicMock(), prompt="p")
+    assert "allowed_tools" not in handler.handle_message.await_args.kwargs["metadata"]
+
+
+@pytest.mark.asyncio
+async def test_seeded_recipe_decides_without_tools_and_applies_without_llm(env):
+    """Run the real seeded recipe: step 2 gets no tools, step 3 calls the tool directly."""
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+
+    from src.services.cron_job import CronJobService
+
+    svc, registry, prompts, owner, _, db = env
+    job = CronJobRepository(db).get_job("cron-system-operational-lessons")
+
+    moves = json.dumps([_move(owner)])
+
+    async def run_tool(tool_name, arguments, **kw):
+        fn = {
+            "system_get_consolidation_context": svc.get_consolidation_context,
+            "system_relocate_memory_facts": svc.relocate_memory_facts,
+        }[tool_name]
+        return {"success": True, "result": fn(**arguments)}
+
+    executor = MagicMock()
+    executor.execute_tool = AsyncMock(side_effect=run_tool)
+    service = CronJobService(
+        CronJobRepository(db), tool_executor=executor, message_handler=MagicMock()
+    )
+    service._run_message_handler_job = AsyncMock(
+        return_value={"status": "success", "response": f"Here you go:\n```json\n{moves}\n```"}
+    )
+
+    old = registry.get_agent_by_name(owner.name).backstory
+    result = await service._run_recipe_job(job, MagicMock())
+
+    # Exactly one LLM call (the decide step), made with no tools at all.
+    assert service._run_message_handler_job.await_count == 1
+    assert service._run_message_handler_job.await_args.kwargs["allowed_tools"] == []
+    # The apply step went straight to the guarded tool and did its job.
+    assert [c.kwargs["tool_name"] for c in executor.execute_tool.await_args_list] == [
+        "system_get_consolidation_context",
+        "system_relocate_memory_facts",
+    ]
+    assert registry.get_agent_by_name(owner.name).backstory.startswith(old)
+    assert registry.get_agent_by_name(owner.name).backstory != old
+    assert CAL_LINE not in prompts.get_value("memory")
+    assert not result.get("skipped")
+
+
+def test_moves_accept_raw_model_text_and_reject_garbage(env):
+    svc, registry, prompts, owner, *_ = env
+    text = "Sure!\n```json\n" + __import__("json").dumps([_move(owner)]) + "\n```\nDone."
+    res = svc.relocate_memory_facts(text)
+    assert len(res["applied"]) == 1
+
+    bad = svc.relocate_memory_facts("I could not find anything")
+    assert bad["success"] is False and "Invalid moves" in bad["error"]
+
+
+def test_memory_backup_is_kept_before_changes(env):
+    from src.core.repositories.settings import SettingsRepository
+
+    svc, _, prompts, owner, _, db = env
+    before = prompts.get_value("memory")
+    svc.relocate_memory_facts([_move(owner)])
+    assert SettingsRepository(db).get("system.memory_prompt_backup") == before
+
+
+def test_no_backup_written_when_nothing_applied(env):
+    from src.core.repositories.settings import SettingsRepository
+
+    svc, _, _, owner, _, db = env
+    svc.relocate_memory_facts([_move(owner, memory_excerpt="absent")])
+    assert SettingsRepository(db).get("system.memory_prompt_backup") is None

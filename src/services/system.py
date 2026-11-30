@@ -1185,8 +1185,18 @@ class SystemService:
         try:
             import re
 
+            from pydantic import ValidationError
+
             from src.agents.registry import AgentRegistry
             from src.core.repositories.prompts import PromptsRepository
+            from src.models.monitoring import RelocateMemoryFactsRequest
+
+            # Tool arguments reach the service unvalidated: accept a real list or the
+            # model's raw text containing a JSON list.
+            try:
+                moves = RelocateMemoryFactsRequest.model_validate({"moves": moves}).moves
+            except ValidationError as ve:
+                return {"success": False, "error": f"Invalid moves: {ve.errors()[0]['msg']}"}
 
             registry = AgentRegistry(self._db_manager)
             prompts = PromptsRepository(self._db_manager)
@@ -1259,6 +1269,15 @@ class SystemService:
                 applied.append(summary)
 
             if applied:
+                # The memory prompt has no history: keep the previous text so a bad
+                # run can be undone. Stored as a setting, never injected into a prompt.
+                from src.core.repositories.settings import SettingsRepository
+
+                SettingsRepository(self._db_manager).set(
+                    "system.memory_prompt_backup",
+                    prompts.get_value("memory") or "",
+                    description="Internal: memory prompt before the last operational-lessons run.",
+                )
                 # Tidy lines left empty (or with a bare bullet) by the removals.
                 memory = re.sub(r"(?m)^[ \t]*[-*•]?[ \t]*$", "", memory)
                 memory = re.sub(r"\n{3,}", "\n\n", memory).strip()
