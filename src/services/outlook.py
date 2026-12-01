@@ -467,9 +467,10 @@ class OutlookService(BaseService):
         content: Optional[str] = None,
         is_base64: bool = False,
         source_path: Optional[str] = None,
+        drive_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Upload a file to OneDrive.
+        Upload a file to OneDrive (or a SharePoint library when drive_id is given).
 
         Args:
             folder_path: OneDrive folder path
@@ -493,21 +494,57 @@ class OutlookService(BaseService):
         else:
             file_bytes = (content or "").encode("utf-8")
 
-        return client.upload_file(folder_path=folder_path, filename=filename, content=file_bytes)
+        return client.upload_file(
+            folder_path=folder_path, filename=filename, content=file_bytes, drive_id=drive_id
+        )
 
-    # OneDrive operations
-    def list_files(self, folder_path: str = "/") -> List[Dict[str, Any]]:
+    # OneDrive / SharePoint operations (drive_id selects a SharePoint library)
+    def list_files(
+        self, folder_path: str = "/", drive_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
         client = self._get_client()
-        return client.list_files(folder_path=folder_path)
+        return client.list_files(folder_path=folder_path, drive_id=drive_id)
 
-    def search_files(self, query: str) -> List[Dict[str, Any]]:
+    def search_files(self, query: str, drive_id: Optional[str] = None) -> List[Dict[str, Any]]:
         client = self._get_client()
-        return client.search_files(query=query)
+        return client.search_files(query=query, drive_id=drive_id)
+
+    def search_sites(self, query: str) -> List[Dict[str, Any]]:
+        client = self._get_client()
+        return client.search_sites(query=query)
+
+    def list_site_libraries(self, site_id: str) -> List[Dict[str, Any]]:
+        client = self._get_client()
+        return client.list_site_drives(site_id=site_id)
+
+    def create_folder(
+        self, folder_path: str, name: str, drive_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        client = self._get_client()
+        return client.create_folder(folder_path=folder_path, name=name, drive_id=drive_id)
+
+    def delete_file(self, item_id: str, drive_id: Optional[str] = None) -> Dict[str, Any]:
+        client = self._get_client()
+        client.delete_item(item_id=item_id, drive_id=drive_id)
+        return {"success": True, "deleted": item_id}
+
+    def move_file(
+        self,
+        item_id: str,
+        new_folder_id: Optional[str] = None,
+        new_name: Optional[str] = None,
+        drive_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        client = self._get_client()
+        return client.move_item(
+            item_id=item_id, new_folder_id=new_folder_id, new_name=new_name, drive_id=drive_id
+        )
 
     def read_file(
         self,
         file_id: Optional[str] = None,
         file_path: Optional[str] = None,
+        drive_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Read file content from OneDrive by ID or path, with text extraction.
@@ -540,11 +577,11 @@ class OutlookService(BaseService):
 
         # Resolve filename from metadata
         if file_id:
-            metadata = client.get_file_metadata(file_id)
-            file_bytes = client.read_file(file_id=file_id)
+            metadata = client.get_file_metadata(file_id, drive_id=drive_id)
+            file_bytes = client.read_file(file_id=file_id, drive_id=drive_id)
         else:
-            metadata = client.get_file_metadata_by_path(file_path)
-            file_bytes = client.read_file_by_path(file_path=file_path)
+            metadata = client.get_file_metadata_by_path(file_path, drive_id=drive_id)
+            file_bytes = client.read_file_by_path(file_path=file_path, drive_id=drive_id)
 
         filename = metadata.get("name", file_path or file_id or "unknown")
         size = metadata.get("size", len(file_bytes))

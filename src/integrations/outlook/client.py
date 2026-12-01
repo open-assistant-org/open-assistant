@@ -1,4 +1,4 @@
-"""Outlook/Microsoft Graph API client for mail, calendar, and OneDrive."""
+"""Outlook/Microsoft Graph API client for mail, calendar, OneDrive, and SharePoint."""
 
 import time
 from typing import Any, Dict, List, Optional
@@ -432,109 +432,125 @@ class OutlookClient:
             raise
 
     # ========================================================================
-    # ONEDRIVE OPERATIONS
+    # ONEDRIVE / SHAREPOINT OPERATIONS
+    #
+    # SharePoint document libraries are Graph "drives", so the OneDrive calls
+    # work unchanged against them: pass ``drive_id`` to target a library, or
+    # omit it to use the signed-in user's OneDrive (``/me/drive``).
     # ========================================================================
 
-    def list_files(self, folder_path: str = "/") -> List[Dict[str, Any]]:
-        """List files in OneDrive folder."""
+    SIMPLE_UPLOAD_MAX_BYTES = 4 * 1024 * 1024  # Graph limit for single-request PUT
+    UPLOAD_CHUNK_BYTES = 320 * 1024 * 32  # must be a multiple of 320 KiB
+
+    def _drive_base(self, drive_id: Optional[str] = None) -> str:
+        """Return the Graph path prefix for a drive (OneDrive by default)."""
+        if drive_id:
+            return f"/drives/{self._encode_id(drive_id)}"
+        return "/me/drive"
+
+    @staticmethod
+    def _quote_path(path: str) -> str:
+        """Percent-encode a drive path, keeping '/' separators."""
+        return quote(path, safe="/")
+
+    def _item_url(self, drive_id: Optional[str], item_id: str) -> str:
+        return f"{self.graph_url}{self._drive_base(drive_id)}/items/{self._encode_id(item_id)}"
+
+    def _path_url(self, drive_id: Optional[str], path: str) -> str:
+        """URL addressing an item by path; '/' or '' addresses the drive root."""
+        path = "/" + path.strip("/") if path.strip("/") else ""
+        base = f"{self.graph_url}{self._drive_base(drive_id)}"
+        if not path:
+            return f"{base}/root"
+        return f"{base}/root:{self._quote_path(path)}:"
+
+    def list_files(
+        self, folder_path: str = "/", drive_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """List files in a OneDrive / SharePoint library folder."""
         try:
-            if folder_path == "/":
-                url = f"{self.graph_url}/me/drive/root/children"
-            else:
-                url = f"{self.graph_url}/me/drive/root:{folder_path}:/children"
-
-            response = requests.get(url, headers=self.headers)
-            response.raise_for_status()
-
-            data = response.json()
-            files = data.get("value", [])
+            url = f"{self._path_url(drive_id, folder_path)}/children"
+            files: List[Dict[str, Any]] = []
+            while url:
+                response = self._get_with_retry(url)
+                response.raise_for_status()
+                data = response.json()
+                files.extend(data.get("value", []))
+                url = data.get("@odata.nextLink")
 
             logger.info(f"Retrieved {len(files)} files from {folder_path}")
             return files
 
         except requests.RequestException as e:
-            logger.error(f"Failed to list files: {e}")
+            self._log_error("list files", e)
             raise
 
-    def read_file(self, file_id: str) -> bytes:
+    def read_file(self, file_id: str, drive_id: Optional[str] = None) -> bytes:
         """Read file content by ID."""
         try:
-            url = f"{self.graph_url}/me/drive/items/{self._encode_id(file_id)}/content"
-            response = requests.get(url, headers=self.headers)
+            response = self._get_with_retry(f"{self._item_url(drive_id, file_id)}/content")
             response.raise_for_status()
 
             logger.info(f"Read file: {file_id}")
             return response.content
 
         except requests.RequestException as e:
-            logger.error(f"Failed to read file: {e}")
+            self._log_error("read file", e)
             raise
 
-    def read_file_by_path(self, file_path: str) -> bytes:
-        """Read file content by OneDrive path.
+    def read_file_by_path(self, file_path: str, drive_id: Optional[str] = None) -> bytes:
+        """Read file content by path.
 
         Args:
             file_path: Full path from drive root, e.g. '/Documents/notes.md'
+            drive_id: SharePoint library drive ID (default: user's OneDrive)
 
         Returns:
             File content as bytes
         """
         try:
-            url = f"{self.graph_url}/me/drive/root:{file_path}:/content"
-            response = requests.get(url, headers=self.headers)
+            response = self._get_with_retry(f"{self._path_url(drive_id, file_path)}/content")
             response.raise_for_status()
 
             logger.info(f"Read file by path: {file_path}")
             return response.content
 
         except requests.RequestException as e:
-            logger.error(f"Failed to read file by path: {e}")
+            self._log_error("read file by path", e)
             raise
 
-    def get_file_metadata(self, file_id: str) -> Dict[str, Any]:
-        """Get file metadata (name, size, mime type) by ID.
-
-        Args:
-            file_id: OneDrive file ID
-
-        Returns:
-            File metadata dict from Graph API
-        """
+    def get_file_metadata(self, file_id: str, drive_id: Optional[str] = None) -> Dict[str, Any]:
+        """Get file metadata (name, size, mime type) by ID."""
         try:
-            url = f"{self.graph_url}/me/drive/items/{self._encode_id(file_id)}"
-            params = {"$select": "id,name,size,file"}
-            response = requests.get(url, headers=self.headers, params=params)
+            response = self._get_with_retry(
+                self._item_url(drive_id, file_id), params={"$select": "id,name,size,file"}
+            )
             response.raise_for_status()
             return response.json()
 
         except requests.RequestException as e:
-            logger.error(f"Failed to get file metadata: {e}")
+            self._log_error("get file metadata", e)
             raise
 
-    def get_file_metadata_by_path(self, file_path: str) -> Dict[str, Any]:
-        """Get file metadata (name, size, mime type) by path.
-
-        Args:
-            file_path: Full path from drive root
-
-        Returns:
-            File metadata dict from Graph API
-        """
+    def get_file_metadata_by_path(
+        self, file_path: str, drive_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Get file metadata (name, size, mime type) by path."""
         try:
-            url = f"{self.graph_url}/me/drive/root:{file_path}:"
-            params = {"$select": "id,name,size,file"}
-            response = requests.get(url, headers=self.headers, params=params)
+            response = self._get_with_retry(
+                self._path_url(drive_id, file_path), params={"$select": "id,name,size,file"}
+            )
             response.raise_for_status()
             return response.json()
 
         except requests.RequestException as e:
-            logger.error(f"Failed to get file metadata by path: {e}")
+            self._log_error("get file metadata by path", e)
             raise
 
-    def download_file(self, file_id: str, destination: str) -> None:
+    def download_file(self, file_id: str, destination: str, drive_id: Optional[str] = None) -> None:
         """Download file to local storage."""
         try:
-            content = self.read_file(file_id)
+            content = self.read_file(file_id, drive_id=drive_id)
 
             with open(destination, "wb") as f:
                 f.write(content)
@@ -545,21 +561,21 @@ class OutlookClient:
             logger.error(f"Failed to download file: {e}")
             raise
 
-    def search_files(self, query: str) -> List[Dict[str, Any]]:
-        """Search files in OneDrive."""
+    def search_files(self, query: str, drive_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Search files in OneDrive or a SharePoint library."""
         try:
-            url = f"{self.graph_url}/me/drive/root/search(q='{query}')"
-            response = requests.get(url, headers=self.headers)
+            escaped = quote(query.replace("'", "''"), safe="")
+            url = f"{self.graph_url}{self._drive_base(drive_id)}/root/search(q='{escaped}')"
+            response = self._get_with_retry(url)
             response.raise_for_status()
 
-            data = response.json()
-            files = data.get("value", [])
+            files = response.json().get("value", [])
 
             logger.info(f"Found {len(files)} files matching '{query}'")
             return files
 
         except requests.RequestException as e:
-            logger.error(f"Failed to search files: {e}")
+            self._log_error("search files", e)
             raise
 
     def upload_file(
@@ -568,15 +584,19 @@ class OutlookClient:
         filename: str,
         content: bytes = None,
         source_path: str = None,
+        drive_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Upload a file to OneDrive.
+        Upload a file to OneDrive or a SharePoint library.
+
+        Files up to 4 MB use a single PUT; larger files use an upload session.
 
         Args:
             folder_path: Folder path (e.g. '/Documents/Reports')
             filename: Filename
             content: File content as bytes
             source_path: Local file path to read and upload. Takes precedence over content.
+            drive_id: SharePoint library drive ID (default: user's OneDrive)
 
         Returns:
             Created file metadata
@@ -585,27 +605,146 @@ class OutlookClient:
             if source_path:
                 with open(source_path, "rb") as f:
                     content = f.read()
-            # Build path
-            if folder_path == "/":
-                url = f"{self.graph_url}/me/drive/root:/{filename}:/content"
+            content = content or b""
+
+            target = f"{folder_path.rstrip('/')}/{filename}"
+            item_url = self._path_url(drive_id, target)
+
+            if len(content) > self.SIMPLE_UPLOAD_MAX_BYTES:
+                result = self._upload_large(item_url, content)
             else:
-                path = folder_path.rstrip("/")
-                url = f"{self.graph_url}/me/drive/root:{path}/{filename}:/content"
+                headers = {
+                    "Authorization": f"Bearer {self.access_token}",
+                    "Content-Type": "application/octet-stream",
+                }
+                response = requests.put(f"{item_url}/content", headers=headers, data=content)
+                response.raise_for_status()
+                result = response.json()
 
-            headers = {
-                "Authorization": f"Bearer {self.access_token}",
-                "Content-Type": "application/octet-stream",
-            }
-
-            response = requests.put(url, headers=headers, data=content)
-            response.raise_for_status()
-
-            result = response.json()
             logger.info(f"Uploaded file: {filename} to {folder_path}")
             return result
 
         except requests.RequestException as e:
-            logger.error(f"Failed to upload file: {e}")
+            self._log_error("upload file", e)
+            raise
+
+    def _upload_large(self, item_url: str, content: bytes) -> Dict[str, Any]:
+        """Upload via a Graph resumable upload session (for files > 4 MB)."""
+        response = requests.post(
+            f"{item_url}/createUploadSession",
+            headers=self.headers,
+            json={"item": {"@microsoft.graph.conflictBehavior": "replace"}},
+        )
+        response.raise_for_status()
+        upload_url = response.json()["uploadUrl"]
+
+        total = len(content)
+        result: Dict[str, Any] = {}
+        for start in range(0, total, self.UPLOAD_CHUNK_BYTES):
+            chunk = content[start : start + self.UPLOAD_CHUNK_BYTES]
+            end = start + len(chunk) - 1
+            # The pre-authenticated uploadUrl must NOT receive the bearer token.
+            chunk_resp = requests.put(
+                upload_url,
+                headers={
+                    "Content-Length": str(len(chunk)),
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                },
+                data=chunk,
+            )
+            chunk_resp.raise_for_status()
+            if chunk_resp.status_code in (200, 201):
+                result = chunk_resp.json()
+        return result
+
+    def create_folder(
+        self, folder_path: str, name: str, drive_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Create a folder under ``folder_path`` (fails if it already exists)."""
+        try:
+            response = requests.post(
+                f"{self._path_url(drive_id, folder_path)}/children",
+                headers=self.headers,
+                json={
+                    "name": name,
+                    "folder": {},
+                    "@microsoft.graph.conflictBehavior": "fail",
+                },
+            )
+            response.raise_for_status()
+            return response.json()
+
+        except requests.RequestException as e:
+            self._log_error("create folder", e)
+            raise
+
+    def delete_item(self, item_id: str, drive_id: Optional[str] = None) -> bool:
+        """Delete a file or folder (goes to the recycle bin)."""
+        try:
+            response = requests.delete(self._item_url(drive_id, item_id), headers=self.headers)
+            response.raise_for_status()
+            return True
+
+        except requests.RequestException as e:
+            self._log_error("delete item", e)
+            raise
+
+    def move_item(
+        self,
+        item_id: str,
+        new_folder_id: Optional[str] = None,
+        new_name: Optional[str] = None,
+        drive_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Move an item to another folder (same drive) and/or rename it."""
+        if not new_folder_id and not new_name:
+            raise ValueError("Provide new_folder_id and/or new_name")
+        body: Dict[str, Any] = {}
+        if new_folder_id:
+            body["parentReference"] = {"id": new_folder_id}
+        if new_name:
+            body["name"] = new_name
+        try:
+            response = requests.patch(
+                self._item_url(drive_id, item_id), headers=self.headers, json=body
+            )
+            response.raise_for_status()
+            return response.json()
+
+        except requests.RequestException as e:
+            self._log_error("move item", e)
+            raise
+
+    # ------------------------------------------------------------------
+    # SharePoint site / library discovery
+    # ------------------------------------------------------------------
+
+    def search_sites(self, query: str) -> List[Dict[str, Any]]:
+        """Search SharePoint sites by keyword (requires Sites.Read.All)."""
+        try:
+            response = self._get_with_retry(
+                f"{self.graph_url}/sites",
+                params={"search": query, "$select": "id,name,displayName,webUrl"},
+            )
+            response.raise_for_status()
+            return response.json().get("value", [])
+
+        except requests.RequestException as e:
+            self._log_error("search sites", e)
+            raise
+
+    def list_site_drives(self, site_id: str) -> List[Dict[str, Any]]:
+        """List document libraries (drives) of a SharePoint site."""
+        try:
+            response = self._get_with_retry(
+                f"{self.graph_url}/sites/{self._encode_id(site_id)}/drives",
+                params={"$select": "id,name,description,webUrl,driveType"},
+            )
+            response.raise_for_status()
+            return response.json().get("value", [])
+
+        except requests.RequestException as e:
+            self._log_error("list site drives", e)
             raise
 
     def get_attachment(self, message_id: str, attachment_id: str) -> Dict[str, Any]:

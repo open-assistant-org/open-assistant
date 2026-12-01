@@ -170,6 +170,62 @@ class UploadFileRequest(BaseModel):
     )
 
 
+# ========================================================================
+# SHAREPOINT REQUEST MODELS
+# ========================================================================
+
+_DRIVE_ID_DESC = (
+    "SharePoint document library (drive) ID from sharepoint_list_libraries or a file's "
+    "parentReference.driveId."
+)
+
+
+class SharePointSearchSitesRequest(BaseModel):
+    query: str = Field(..., description="Keyword to search SharePoint sites by name")
+
+
+class SharePointListLibrariesRequest(BaseModel):
+    site_id: str = Field(..., description="SharePoint site ID from sharepoint_search_sites")
+
+
+class SharePointListFilesRequest(BaseModel):
+    drive_id: str = Field(..., description=_DRIVE_ID_DESC)
+    folder_path: str = Field("/", description="Folder path within the library")
+
+
+class SharePointSearchFilesRequest(BaseModel):
+    drive_id: str = Field(..., description=_DRIVE_ID_DESC)
+    query: str = Field(..., description="Search query")
+
+
+class SharePointReadFileRequest(ReadFileRequest):
+    drive_id: str = Field(..., description=_DRIVE_ID_DESC)
+
+
+class SharePointUploadFileRequest(UploadFileRequest):
+    drive_id: str = Field(..., description=_DRIVE_ID_DESC)
+
+
+class SharePointCreateFolderRequest(BaseModel):
+    drive_id: str = Field(..., description=_DRIVE_ID_DESC)
+    folder_path: str = Field("/", description="Parent folder path within the library")
+    name: str = Field(..., description="Name of the new folder")
+
+
+class SharePointMoveFileRequest(BaseModel):
+    drive_id: str = Field(..., description=_DRIVE_ID_DESC)
+    item_id: str = Field(..., description="ID of the file or folder to move/rename")
+    new_folder_id: Optional[str] = Field(
+        None, description="ID of the destination folder (same library). Omit to only rename."
+    )
+    new_name: Optional[str] = Field(None, description="New name. Omit to keep the current name.")
+
+
+class SharePointDeleteFileRequest(BaseModel):
+    drive_id: str = Field(..., description=_DRIVE_ID_DESC)
+    item_id: str = Field(..., description="ID of the file or folder to delete (recycle bin)")
+
+
 class RefreshCredentialsRequest(BaseModel):
     """Request model for proactively refreshing Outlook credentials."""
 

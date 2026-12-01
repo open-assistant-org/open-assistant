@@ -33,6 +33,8 @@ DEFAULT_SCOPES = [
     "Calendars.Read",
     "Calendars.ReadWrite",
     "Files.ReadWrite.All",
+    # SharePoint site discovery (file access itself is covered by Files.ReadWrite.All)
+    "Sites.Read.All",
     "User.Read",
     # OneNote scopes
     "Notes.Read",
