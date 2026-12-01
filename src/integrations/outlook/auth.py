@@ -33,8 +33,6 @@ DEFAULT_SCOPES = [
     "Calendars.Read",
     "Calendars.ReadWrite",
     "Files.ReadWrite.All",
-    # SharePoint site discovery (file access itself is covered by Files.ReadWrite.All)
-    "Sites.Read.All",
     "User.Read",
     # OneNote scopes
     "Notes.Read",
@@ -42,6 +40,11 @@ DEFAULT_SCOPES = [
     # Microsoft To Do scopes
     "Tasks.ReadWrite",
 ]
+
+# Only needed for SharePoint site search. Kept out of DEFAULT_SCOPES so existing
+# sign-ins (which lack this consent) keep working; requesting it triggers a
+# one-off re-consent via device code. Library/file access uses Files.ReadWrite.All.
+SITE_SEARCH_SCOPES = DEFAULT_SCOPES + ["Sites.Read.All"]
 
 
 def get_outlook_token(

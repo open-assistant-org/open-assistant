@@ -9,7 +9,7 @@ import pytest
 import requests
 
 from src.core.tools.metadata import get_tool_service  # noqa: F401  (import check)
-from src.integrations.outlook.auth import DEFAULT_SCOPES
+from src.integrations.outlook.auth import DEFAULT_SCOPES, SITE_SEARCH_SCOPES
 from src.integrations.outlook.client import OutlookClient
 
 MIGRATION = Path(__file__).resolve().parents[1] / "src/core/migrations/065_sharepoint_tools.sql"
@@ -164,14 +164,32 @@ def test_service_search_sites_falls_back_to_name():
         {"id": "2", "name": "grp-site", "webUrl": "https://x/sites/grp"},
         {"id": "3", "webUrl": "https://x/sites/z"},
     ]
-    svc._get_client = lambda: fake
+    svc._get_client = lambda scopes=None: fake
     labels = [s["displayName"] for s in svc.search_sites("q")]
     assert labels == ["Marketing", "grp-site", "https://x/sites/z"]
 
 
-def test_sites_scope_requested():
-    assert "Sites.Read.All" in DEFAULT_SCOPES
+def test_sites_scope_only_requested_for_site_search():
+    # Default scopes must stay unchanged so existing sign-ins keep working.
+    assert "Sites.Read.All" not in DEFAULT_SCOPES
     assert "Files.ReadWrite.All" in DEFAULT_SCOPES
+    assert set(SITE_SEARCH_SCOPES) == set(DEFAULT_SCOPES) | {"Sites.Read.All"}
+
+
+def test_only_site_search_requests_extra_scope():
+    from src.services.outlook import OutlookService
+
+    svc = OutlookService.__new__(OutlookService)
+    fake = MagicMock()
+    fake.search_sites.return_value = []
+    svc._get_client = MagicMock(return_value=fake)
+    svc.search_sites("q")
+    svc._get_client.assert_called_once_with(scopes=SITE_SEARCH_SCOPES)
+
+    svc._get_client.reset_mock()
+    fake.list_site_drives.return_value = []
+    svc.list_site_libraries("site")
+    svc._get_client.assert_called_once_with()
 
 
 def test_tools_registered_and_routed():

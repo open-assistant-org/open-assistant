@@ -60,7 +60,7 @@ Follow steps 1-6 above, then:
 - `Calendars.Read` - Read user calendars
 - `Calendars.ReadWrite` - Full access to user calendars
 - `Files.ReadWrite.All` - Read and write all files user can access (REQUIRED for OneDrive upload)
-- `Sites.Read.All` - Find SharePoint sites and their document libraries (REQUIRED for SharePoint; may need admin consent)
+- `Sites.Read.All` - OPTIONAL: only for searching SharePoint sites by name (may need admin consent)
 - `User.Read` - Sign in and read user profile
 - `Notes.Read` - Read OneNote notebooks and pages
 - `Notes.ReadWrite` - Create, update, and delete OneNote pages (REQUIRED for creating notes)
@@ -320,7 +320,7 @@ microsoft_agent.download_onedrive_file(
 
 SharePoint document libraries are Microsoft Graph "drives", so they use the same file API as OneDrive, addressed by a `drive_id` instead of `/me/drive`. Access is delegated: the assistant can only see sites and files your own account can.
 
-**Setup**: add the delegated `Sites.Read.All` permission to your app registration (grant admin consent if your tenant requires it). `Files.ReadWrite.All` is already required for OneDrive and covers file read/write. After upgrading, the assistant will ask you to sign in again once (device code) to approve the new scope.
+**Setup**: browsing libraries and reading/writing files works with the existing `Files.ReadWrite.All` permission, so existing sign-ins keep working after an upgrade. To find sites by name (`sharepoint_search_sites`), also add the delegated `Sites.Read.All` permission to your app registration (grant admin consent if your tenant requires it). The first site search then asks you to sign in again once (device code) to approve it; all other Outlook features are unaffected.
 
 ### Tools
 
@@ -644,7 +644,7 @@ This error occurs when your Azure app is registered as a **Web app** (confidenti
 
 **Error: `insufficient_permissions`**
 - Solution: Check API permissions are granted in Azure Portal
-- Required: `Mail.Read`, `Mail.ReadWrite`, `Calendars.Read`, `Calendars.ReadWrite`, `Files.ReadWrite.All`, `Sites.Read.All`, `User.Read`, `Notes.Read`, `Notes.ReadWrite`, `Tasks.ReadWrite`
+- Required: `Mail.Read`, `Mail.ReadWrite`, `Calendars.Read`, `Calendars.ReadWrite`, `Files.ReadWrite.All`, `User.Read`, `Notes.Read`, `Notes.ReadWrite`, `Tasks.ReadWrite`
 - Click "Grant admin consent" if available
 
 **Error: `AADSTS50020: User account from identity provider does not exist in tenant`**

@@ -15,6 +15,7 @@ from src.core.repositories.settings import SettingsRepository
 from src.integrations.outlook.auth import (
     AuthenticationRequiredException,
     complete_device_flow_background,
+    SITE_SEARCH_SCOPES,
     get_outlook_token,
     refresh_outlook_token_proactively,
 )
@@ -205,8 +206,8 @@ class OutlookService(BaseService):
     ):
         super().__init__(settings_repo, credentials_repo, audit_repo)
 
-    def _get_client(self) -> OutlookClient:
-        """Get configured Outlook client."""
+    def _get_client(self, scopes: Optional[List[str]] = None) -> OutlookClient:
+        """Get configured Outlook client (``scopes`` overrides the default OAuth scopes)."""
         enabled = self.settings_repo.get("outlook.enabled")
         if not enabled:
             raise ValueError("Outlook integration is not enabled")
@@ -241,6 +242,7 @@ class OutlookService(BaseService):
                 client_id=client_id,
                 client_secret=client_secret,
                 tenant_id=tenant_id,
+                scopes=scopes,
                 token_cache_path=token_cache_path,
             )
             access_token = token_result["access_token"]
@@ -510,7 +512,8 @@ class OutlookService(BaseService):
         return client.search_files(query=query, drive_id=drive_id)
 
     def search_sites(self, query: str) -> List[Dict[str, Any]]:
-        client = self._get_client()
+        # Needs Sites.Read.All; prompts a one-off re-consent if not yet granted.
+        client = self._get_client(scopes=SITE_SEARCH_SCOPES)
         sites = client.search_sites(query=query)
         # Graph can omit displayName (e.g. groupified sites); always give a label.
         return [
