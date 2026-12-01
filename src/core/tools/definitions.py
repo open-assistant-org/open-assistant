@@ -136,6 +136,19 @@ from src.models.outlook import RefreshCredentialsRequest as OutlookRefreshCreden
 from src.models.outlook import UpdateEventRequest as OutlookUpdateEventRequest
 from src.models.outlook import UploadFileRequest as OutlookUploadFileRequest
 
+# SharePoint models
+from src.models.outlook import (
+    SharePointCreateFolderRequest,
+    SharePointDeleteFileRequest,
+    SharePointListFilesRequest,
+    SharePointListLibrariesRequest,
+    SharePointMoveFileRequest,
+    SharePointReadFileRequest,
+    SharePointSearchFilesRequest,
+    SharePointSearchSitesRequest,
+    SharePointUploadFileRequest,
+)
+
 # OneNote models
 from src.models.outlook import (
     OnenoteCopyPageRequest,
@@ -1044,6 +1057,123 @@ def define_outlook_tools():
                 "For text content, provide content as a plain string. "
                 "Creates or overwrites the file at the target path.",
                 parameters_model=OutlookUploadFileRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_search_sites
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_search_sites",
+                description="Search SharePoint sites by keyword. Returns site ids; follow with sharepoint_list_libraries.",
+                parameters_model=SharePointSearchSitesRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_list_libraries
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_list_libraries",
+                description="List the document libraries (drives) of a SharePoint site. Returns drive ids used by the other sharepoint_* tools.",
+                parameters_model=SharePointListLibrariesRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_list_files
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_list_files",
+                description="List files and folders in a SharePoint document library folder.",
+                parameters_model=SharePointListFilesRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_search_files
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_search_files",
+                description="Search for files in a SharePoint document library.",
+                parameters_model=SharePointSearchFilesRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_read_file
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_read_file",
+                description="Read and extract text from a SharePoint file by file_id or file_path (PDF, DOCX, XLSX and text formats supported).",
+                parameters_model=SharePointReadFileRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_upload_file
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_upload_file",
+                description="Upload a file to a SharePoint document library (use source_path for local files, or content). Creates or overwrites the file; supports files larger than 4 MB.",
+                parameters_model=SharePointUploadFileRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_create_folder
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_create_folder",
+                description="Create a folder in a SharePoint document library.",
+                parameters_model=SharePointCreateFolderRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_move_file
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_move_file",
+                description="Move and/or rename a file or folder within a SharePoint document library.",
+                parameters_model=SharePointMoveFileRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # SharePoint: sharepoint_delete_file
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="sharepoint_delete_file",
+                description="Delete a file or folder from a SharePoint document library (moved to the recycle bin).",
+                parameters_model=SharePointDeleteFileRequest,
             ),
             executor=None,
             service_name="outlook",

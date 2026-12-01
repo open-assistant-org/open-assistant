@@ -10,6 +10,7 @@ Open Assistant integrates with Microsoft's platform through Azure Active Directo
 - Outlook Mail (email reading and sending)
 - Outlook Calendar (event management)
 - OneDrive (file access)
+- SharePoint (document library files)
 - OneNote (notebook management)
 - Microsoft To Do (task management)
 
@@ -59,6 +60,7 @@ Follow steps 1-6 above, then:
 - `Calendars.Read` - Read user calendars
 - `Calendars.ReadWrite` - Full access to user calendars
 - `Files.ReadWrite.All` - Read and write all files user can access (REQUIRED for OneDrive upload)
+- `Sites.Read.All` - OPTIONAL: only for searching SharePoint sites by name (may need admin consent)
 - `User.Read` - Sign in and read user profile
 - `Notes.Read` - Read OneNote notebooks and pages
 - `Notes.ReadWrite` - Create, update, and delete OneNote pages (REQUIRED for creating notes)
@@ -312,6 +314,32 @@ microsoft_agent.download_onedrive_file(
     file_id="file-id-here",
     destination="./downloads/file.pdf"
 )
+```
+
+## SharePoint Operations
+
+SharePoint document libraries are Microsoft Graph "drives", so they use the same file API as OneDrive, addressed by a `drive_id` instead of `/me/drive`. Access is delegated: the assistant can only see sites and files your own account can.
+
+**Setup**: browsing libraries and reading/writing files works with the existing `Files.ReadWrite.All` permission, so existing sign-ins keep working after an upgrade. To find sites by name (`sharepoint_search_sites`), also add the delegated `Sites.Read.All` permission to your app registration (grant admin consent if your tenant requires it). The first site search then asks you to sign in again once (device code) to approve it; all other Outlook features are unaffected.
+
+### Tools
+
+| Tool | Description |
+|------|-------------|
+| `sharepoint_search_sites` | Find sites by keyword |
+| `sharepoint_list_libraries` | List a site's document libraries (returns `drive_id`) |
+| `sharepoint_list_files` | List a folder in a library |
+| `sharepoint_search_files` | Search a library |
+| `sharepoint_read_file` | Read a file and extract text (PDF, DOCX, XLSX, text) |
+| `sharepoint_upload_file` | Upload or overwrite a file (files over 4 MB use a resumable upload session) |
+| `sharepoint_create_folder` | Create a folder |
+| `sharepoint_move_file` | Move and/or rename a file or folder |
+| `sharepoint_delete_file` | Delete a file or folder (goes to the recycle bin) |
+
+**Example**:
+```
+You: Find the Marketing site and list the files in its Documents library
+You: Read "Q3 plan.docx" from there and upload a summary as q3-summary.md
 ```
 
 ## OneNote Operations
@@ -616,7 +644,7 @@ This error occurs when your Azure app is registered as a **Web app** (confidenti
 
 **Error: `insufficient_permissions`**
 - Solution: Check API permissions are granted in Azure Portal
-- Required: `Mail.Read`, `Mail.ReadWrite`, `Calendars.Read`, `Calendars.ReadWrite`, `Files.Read.All`, `User.Read`, `Notes.Read`, `Notes.ReadWrite`, `Tasks.ReadWrite`
+- Required: `Mail.Read`, `Mail.ReadWrite`, `Calendars.Read`, `Calendars.ReadWrite`, `Files.ReadWrite.All`, `User.Read`, `Notes.Read`, `Notes.ReadWrite`, `Tasks.ReadWrite`
 - Click "Grant admin consent" if available
 
 **Error: `AADSTS50020: User account from identity provider does not exist in tenant`**

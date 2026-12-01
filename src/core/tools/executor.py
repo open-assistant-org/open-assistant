@@ -11,6 +11,7 @@ from src.core.concurrency import get_browser_semaphore, get_search_semaphore, ru
 from src.core.turn_context import get_turn
 from src.core.tools.registry import get_tool_registry
 from src.models.nextcloud import UploadFileRequest as NextcloudUploadFileRequest
+from src.models.outlook import SharePointUploadFileRequest
 from src.models.outlook import UploadFileRequest as OutlookUploadFileRequest
 from src.utils.logger import get_logger
 from src.utils.settings import settings_truthy
@@ -611,6 +612,25 @@ class ToolExecutor:
         elif tool_name == "onedrive_upload_file":
             validated = OutlookUploadFileRequest.model_validate(arguments)
             return await self._offload(service.upload_file, **validated.model_dump())
+        elif tool_name == "sharepoint_search_sites":
+            return await self._offload(service.search_sites, **arguments)
+        elif tool_name == "sharepoint_list_libraries":
+            return await self._offload(service.list_site_libraries, **arguments)
+        elif tool_name == "sharepoint_list_files":
+            return await self._offload(service.list_files, **arguments)
+        elif tool_name == "sharepoint_search_files":
+            return await self._offload(service.search_files, **arguments)
+        elif tool_name == "sharepoint_read_file":
+            return await self._offload(service.read_file, **arguments)
+        elif tool_name == "sharepoint_upload_file":
+            validated = SharePointUploadFileRequest.model_validate(arguments)
+            return await self._offload(service.upload_file, **validated.model_dump())
+        elif tool_name == "sharepoint_create_folder":
+            return await self._offload(service.create_folder, **arguments)
+        elif tool_name == "sharepoint_move_file":
+            return await self._offload(service.move_file, **arguments)
+        elif tool_name == "sharepoint_delete_file":
+            return await self._offload(service.delete_file, **arguments)
         elif tool_name == "outlook_refresh_credentials":
             return await self._offload(service.refresh_credentials)
 
