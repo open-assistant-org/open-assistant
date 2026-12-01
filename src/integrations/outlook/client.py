@@ -15,6 +15,8 @@ THROTTLE_STATUS_CODES = (429, 503)
 THROTTLE_MAX_RETRIES = 3
 THROTTLE_BASE_DELAY = 1.0
 THROTTLE_MAX_DELAY = 30.0
+# Transient statuses worth retrying for upload-session chunks.
+UPLOAD_RETRY_STATUS_CODES = (429, 500, 502, 503, 504)
 
 
 class OutlookClient:
@@ -52,6 +54,15 @@ class OutlookClient:
         # Only encode special characters like =, +, / etc.
         return quote(id_value, safe="-_.~")
 
+    @staticmethod
+    def _retry_delay(response: Optional[requests.Response], attempt: int) -> float:
+        """Backoff delay: the ``Retry-After`` header if present, else exponential."""
+        try:
+            delay = float(response.headers.get("Retry-After", ""))
+        except (AttributeError, TypeError, ValueError):
+            delay = THROTTLE_BASE_DELAY * (2**attempt)
+        return min(max(delay, 0.0), THROTTLE_MAX_DELAY)
+
     def _get_with_retry(self, url: str, **kwargs) -> requests.Response:
         """
         GET a URL, retrying when Graph throttles the request.
@@ -65,11 +76,7 @@ class OutlookClient:
             if response.status_code not in THROTTLE_STATUS_CODES or attempt == THROTTLE_MAX_RETRIES:
                 return response
 
-            try:
-                delay = float(response.headers.get("Retry-After", ""))
-            except (TypeError, ValueError):
-                delay = THROTTLE_BASE_DELAY * (2**attempt)
-            delay = min(max(delay, 0.0), THROTTLE_MAX_DELAY)
+            delay = self._retry_delay(response, attempt)
             logger.warning(
                 f"Graph API returned {response.status_code}; retrying in {delay:.1f}s "
                 f"(attempt {attempt + 1}/{THROTTLE_MAX_RETRIES})"
@@ -640,22 +647,53 @@ class OutlookClient:
 
         total = len(content)
         result: Dict[str, Any] = {}
-        for start in range(0, total, self.UPLOAD_CHUNK_BYTES):
-            chunk = content[start : start + self.UPLOAD_CHUNK_BYTES]
-            end = start + len(chunk) - 1
-            # The pre-authenticated uploadUrl must NOT receive the bearer token.
-            chunk_resp = requests.put(
-                upload_url,
-                headers={
-                    "Content-Length": str(len(chunk)),
-                    "Content-Range": f"bytes {start}-{end}/{total}",
-                },
-                data=chunk,
-            )
-            chunk_resp.raise_for_status()
-            if chunk_resp.status_code in (200, 201):
-                result = chunk_resp.json()
+        try:
+            for start in range(0, total, self.UPLOAD_CHUNK_BYTES):
+                chunk = content[start : start + self.UPLOAD_CHUNK_BYTES]
+                end = start + len(chunk) - 1
+                chunk_resp = self._put_chunk_with_retry(
+                    upload_url, chunk, f"bytes {start}-{end}/{total}"
+                )
+                if chunk_resp.status_code in (200, 201):
+                    result = chunk_resp.json()
+        except Exception:
+            # Release the server-side session instead of leaving it to expire.
+            try:
+                requests.delete(upload_url)
+            except requests.RequestException:
+                logger.warning("Failed to cancel upload session after error")
+            raise
         return result
+
+    def _put_chunk_with_retry(
+        self, upload_url: str, chunk: bytes, content_range: str
+    ) -> requests.Response:
+        """PUT one upload-session chunk, retrying transient failures.
+
+        Retries 429/5xx responses and connection errors with backoff (honouring
+        ``Retry-After``). Re-sending the same byte range is safe for Graph
+        upload sessions. The pre-authenticated ``upload_url`` must NOT receive
+        the bearer token.
+        """
+        headers = {"Content-Length": str(len(chunk)), "Content-Range": content_range}
+        for attempt in range(THROTTLE_MAX_RETRIES + 1):
+            try:
+                response = requests.put(upload_url, headers=headers, data=chunk)
+            except (requests.ConnectionError, requests.Timeout):
+                response = None  # transient network error: retry below
+            else:
+                if response.status_code not in UPLOAD_RETRY_STATUS_CODES:
+                    response.raise_for_status()
+                    return response
+            if attempt == THROTTLE_MAX_RETRIES:
+                break
+            delay = self._retry_delay(response, attempt)
+            logger.warning(f"Upload chunk {content_range} failed; retrying in {delay:.1f}s")
+            time.sleep(delay)
+        if response is None:
+            raise requests.ConnectionError(f"Upload chunk {content_range} failed after retries")
+        response.raise_for_status()
+        return response
 
     def create_folder(
         self, folder_path: str, name: str, drive_id: Optional[str] = None

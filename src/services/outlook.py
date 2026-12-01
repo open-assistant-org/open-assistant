@@ -511,7 +511,15 @@ class OutlookService(BaseService):
 
     def search_sites(self, query: str) -> List[Dict[str, Any]]:
         client = self._get_client()
-        return client.search_sites(query=query)
+        sites = client.search_sites(query=query)
+        # Graph can omit displayName (e.g. groupified sites); always give a label.
+        return [
+            {
+                **site,
+                "displayName": site.get("displayName") or site.get("name") or site.get("webUrl"),
+            }
+            for site in sites
+        ]
 
     def list_site_libraries(self, site_id: str) -> List[Dict[str, Any]]:
         client = self._get_client()

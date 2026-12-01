@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from src.core.tools.metadata import get_tool_service  # noqa: F401  (import check)
 from src.integrations.outlook.auth import DEFAULT_SCOPES
@@ -101,6 +102,34 @@ class TestWrites:
             assert "Authorization" not in call[1]["headers"]
         assert put.call_args[1]["headers"]["Content-Range"].endswith(f"/{len(data)}")
 
+    @patch("src.integrations.outlook.client.time.sleep")
+    @patch("src.integrations.outlook.client.requests.put")
+    @patch("src.integrations.outlook.client.requests.post")
+    def test_chunk_retries_transient_failure(self, post, put, _sleep, client):
+        post.return_value = _resp({"uploadUrl": "https://upload/x"})
+        bad = _resp(status=503)
+        bad.raise_for_status.side_effect = requests.HTTPError(response=bad)
+        put.side_effect = [bad, requests.ConnectionError("boom"), _resp({"id": "big"}, status=201)]
+        data = b"x" * (client.SIMPLE_UPLOAD_MAX_BYTES + 1)
+        client.UPLOAD_CHUNK_BYTES = len(data)
+        assert client.upload_file("/", "big.bin", content=data, drive_id="d1") == {"id": "big"}
+        assert put.call_count == 3
+
+    @patch("src.integrations.outlook.client.requests.delete")
+    @patch("src.integrations.outlook.client.time.sleep")
+    @patch("src.integrations.outlook.client.requests.put")
+    @patch("src.integrations.outlook.client.requests.post")
+    def test_failed_upload_cancels_session(self, post, put, _sleep, delete, client):
+        post.return_value = _resp({"uploadUrl": "https://upload/x"})
+        bad = _resp(status=500)
+        bad.raise_for_status.side_effect = requests.HTTPError(response=bad)
+        put.return_value = bad
+        data = b"x" * (client.SIMPLE_UPLOAD_MAX_BYTES + 1)
+        with pytest.raises(requests.HTTPError):
+            client.upload_file("/", "big.bin", content=data, drive_id="d1")
+        assert put.call_count == 4  # initial try + 3 retries
+        delete.assert_called_once_with("https://upload/x")
+
     @patch("src.integrations.outlook.client.requests.post")
     def test_create_folder(self, post, client):
         post.return_value = _resp({"id": "f"})
@@ -123,6 +152,21 @@ class TestWrites:
     def test_move_requires_target(self, client):
         with pytest.raises(ValueError):
             client.move_item("i1")
+
+
+def test_service_search_sites_falls_back_to_name():
+    from src.services.outlook import OutlookService
+
+    svc = OutlookService.__new__(OutlookService)
+    fake = MagicMock()
+    fake.search_sites.return_value = [
+        {"id": "1", "name": "mkt", "displayName": "Marketing"},
+        {"id": "2", "name": "grp-site", "webUrl": "https://x/sites/grp"},
+        {"id": "3", "webUrl": "https://x/sites/z"},
+    ]
+    svc._get_client = lambda: fake
+    labels = [s["displayName"] for s in svc.search_sites("q")]
+    assert labels == ["Marketing", "grp-site", "https://x/sites/z"]
 
 
 def test_sites_scope_requested():
