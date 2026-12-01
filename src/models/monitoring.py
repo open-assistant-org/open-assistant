@@ -1,8 +1,9 @@
 """Pydantic models for monitoring operations."""
 
+import json
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class FetchLogsRequest(BaseModel):
@@ -184,8 +185,30 @@ class RelocateMemoryFactsRequest(BaseModel):
     """Request model for moving tool-specific memory facts into agent backstories."""
 
     moves: List[MemoryMove] = Field(
-        ..., description="Moves to apply. Invalid moves are rejected and reported."
+        ...,
+        description=(
+            "Moves to apply. Invalid moves are rejected and reported. May also be given "
+            "as text containing a JSON list (surrounding prose or code fences are ignored)."
+        ),
     )
+
+    @field_validator("moves", mode="before")
+    @classmethod
+    def _parse_moves_text(cls, value: Any) -> Any:
+        """Accept the model's raw answer: pull the first JSON list out of the text."""
+        if not isinstance(value, str):
+            return value
+        decoder = json.JSONDecoder()
+        for i, ch in enumerate(value):
+            if ch != "[":
+                continue
+            try:
+                parsed, _ = decoder.raw_decode(value[i:])
+            except ValueError:
+                continue
+            if isinstance(parsed, list):
+                return parsed
+        raise ValueError("no JSON list of moves found in the text")
 
 
 class HealthCheckResult(BaseModel):

@@ -29,6 +29,21 @@ class RecipeStep(BaseModel):
     uses_variable: Optional[str] = Field(
         None, description="Variable name produced by a prior step to inject as context"
     )
+    allowed_tools: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Restrict the tools the LLM may use in this prompt step to exactly this "
+            "list. An empty list means no tools: the step can only reason and answer. "
+            "Unset keeps the normal tool set."
+        ),
+    )
+    variable_as_param: Optional[str] = Field(
+        None,
+        description=(
+            "With tool_name and uses_variable: call the pinned tool directly (no LLM) "
+            "and pass the raw text of the variable as this named argument."
+        ),
+    )
     skip_remaining_if_empty: Optional[bool] = Field(
         None,
         description=(

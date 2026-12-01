@@ -502,6 +502,8 @@ class MessageHandler:
             # Step 6: Get tools from selected skills
             logger.debug("Step 6: Getting tools...")
             tools = self._get_tools_from_skills(selected_skills)
+            allowed_tools = (metadata or {}).get("allowed_tools")
+            tools = self._restrict_tools(tools, allowed_tools)
             logger.debug(f"Available tools: {len(tools)}")
 
             # Step 7: Get LLM client
@@ -575,6 +577,8 @@ class MessageHandler:
             )
 
         tools, system_prompt = self._scheduled_questions(channel, tools, system_prompt)
+        # Plan/dispatch/ask_user/recall injection above must not widen a restricted run.
+        tools = self._restrict_tools(tools, allowed_tools)
 
         # Re-insert tool results from recent turns so follow-ups needn't re-fetch them.
         history_messages, recall_index = self._prepare_tool_replay(
@@ -1118,6 +1122,16 @@ class MessageHandler:
         if any(t["function"]["name"] in SCHEDULING_TOOLS for t in tools):
             return tools, system_prompt + SCHEDULING_ASK_USER_NOTE
         return tools, system_prompt
+
+    @staticmethod
+    def _restrict_tools(
+        tools: List[Dict[str, Any]], allowed: Optional[List[str]]
+    ) -> List[Dict[str, Any]]:
+        """Keep only the allowed tools. ``None`` = unrestricted, ``[]`` = no tools."""
+        if allowed is None:
+            return tools
+        allowed_set = set(allowed)
+        return [t for t in tools if t["function"]["name"] in allowed_set]
 
     def _with_ask_user(self, tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """Add the ask_user tool to *tools* if it isn't there yet."""

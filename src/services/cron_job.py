@@ -387,6 +387,8 @@ class CronJobService:
         steps = sorted(job["steps"], key=lambda s: s.get("order", 0))
         required_skills: List[str] = job.get("required_skills") or []
         plan_variables: Dict[str, Any] = {}
+        # Raw text of each prompt step's answer, for steps that pass it verbatim to a tool.
+        plan_raw: Dict[str, str] = {}
         results = []
 
         job_logger.info("Running recipe with %d steps", len(steps))
@@ -397,23 +399,35 @@ class CronJobService:
             tool_name = step.get("tool_name")
             stores_as = step.get("stores_as")
             uses_variable = step.get("uses_variable")
+            variable_as_param = step.get("variable_as_param")
+            allowed_tools = step.get("allowed_tools")
 
             job_logger.info("Step %s: %s", order, description[:80])
 
             try:
-                if tool_name and not uses_variable:
+                if tool_name and (not uses_variable or variable_as_param):
                     # Pinned-tool step — call directly, zero LLM involvement.
-                    # Only valid when no variable injection is needed; a pinned tool
-                    # cannot accept arbitrary keyword args like 'context'.
+                    # Normally only valid when no variable injection is needed; a pinned
+                    # tool cannot accept arbitrary keyword args like 'context'. With
+                    # variable_as_param the variable's raw text is passed as one
+                    # named argument instead, still without an LLM.
                     if not self._tool_executor:
                         raise RuntimeError("ToolExecutor not initialised for pinned-tool step")
                     params = dict(step.get("tool_parameters") or {})
+                    if variable_as_param:
+                        if uses_variable not in plan_raw:
+                            raise RuntimeError(
+                                f"Variable '{uses_variable}' is not available for step {order}"
+                            )
+                        params[variable_as_param] = plan_raw[uses_variable]
                     result = await self._tool_executor.execute_tool(
                         tool_name=tool_name,
                         arguments=params,
                         tool_call_id=f"recipe_{job['job_id']}_step{order}",
                         iteration=order if isinstance(order, int) else 1,
                     )
+                    if variable_as_param and not result.get("success", True):
+                        raise RuntimeError(result.get("error") or "Tool execution failed")
                 else:
                     # Prompt-based step — or pinned tool that needs variable data.
                     # Variable-dependent steps must go through the LLM so it can
@@ -437,13 +451,22 @@ class CronJobService:
                         )
                         prompt = f"{prompt}\n\nData from previous step: {var_val}"
                     result = await self._run_message_handler_job(
-                        job, job_logger, prompt=prompt, initial_active_skills=required_skills
+                        job,
+                        job_logger,
+                        prompt=prompt,
+                        initial_active_skills=required_skills,
+                        allowed_tools=allowed_tools,
                     )
 
                 # Store output as named variable for downstream steps
                 if stores_as:
                     # Prefer an offloaded file path; fall back to serialised summary
                     plan_variables[stores_as] = result.get("file") or str(result)
+                    plan_raw[stores_as] = (
+                        str(result.get("response") or "")
+                        if isinstance(result, dict) and "response" in result
+                        else str(result)
+                    )
                     job_logger.debug(
                         "Stored variable '%s' = %s", stores_as, plan_variables[stores_as]
                     )
@@ -521,6 +544,7 @@ class CronJobService:
         job_logger: logging.LoggerAdapter,
         prompt: Optional[str] = None,
         initial_active_skills: Optional[List[str]] = None,
+        allowed_tools: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Execute a job (or one recipe step) via MessageHandler.
 
@@ -533,6 +557,7 @@ class CronJobService:
             job_logger: Logger with job context
             prompt: Override prompt (used by recipe steps)
             initial_active_skills: Skills to pre-load before keyword matching
+            allowed_tools: Restrict the LLM to exactly these tools ([] = none)
 
         Returns:
             Execution result
@@ -597,6 +622,8 @@ class CronJobService:
         }
         if initial_active_skills:
             meta["active_skills"] = list(initial_active_skills)
+        if allowed_tools is not None:
+            meta["allowed_tools"] = list(allowed_tools)
 
         try:
             result = await self._message_handler.handle_message(
