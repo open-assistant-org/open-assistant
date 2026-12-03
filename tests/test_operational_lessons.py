@@ -350,3 +350,97 @@ def test_no_backup_written_when_nothing_applied(env):
     svc, _, _, owner, _, db = env
     svc.relocate_memory_facts([_move(owner, memory_excerpt="absent")])
     assert SettingsRepository(db).get("system.memory_prompt_backup") is None
+
+
+# --- MCP agents: the agent row, not the server config, holds the lessons ---------
+
+
+def _mcp_setup(clean_temp_db, tmp_path):
+    from unittest.mock import MagicMock, patch
+
+    from src.models.mcp import McpDiscoveredTool, McpServerConfig
+    from src.services.mcp_service import McpService
+
+    registry = AgentRegistry(clean_temp_db)
+    settings_repo = MagicMock()
+    settings_repo.get.return_value = "true"
+    with patch.object(McpService, "_load_all_configs"):
+        mcp = McpService(
+            settings_repo=settings_repo,
+            credentials_repo=MagicMock(),
+            data_dir=str(tmp_path),
+            agent_registry=registry,
+        )
+    cfg = McpServerConfig(
+        id="maykeros_agent",
+        display_name="MaykerOS Agent",
+        url="https://example.com/mcp",
+        auth_type="none",
+        discovered_tools=[
+            McpDiscoveredTool(name=n, description="d", input_schema={})
+            for n in ("reminders_update", "reminders_list", "deals_list")
+        ],
+    )
+    mcp._configs = {cfg.id: cfg}
+    mcp._save_config(cfg)
+    mcp._sync_agent_row(cfg)
+    return mcp, cfg, registry
+
+
+REMINDER_LINE = "Link a MaykerOS reminder to only one of deal, company or contact"
+CRM_LINE = "MaykerOS is the CRM: companies, deals, contacts and reminders live there"
+
+
+@pytest.mark.asyncio
+async def test_lessons_reach_mcp_agent_and_survive_refresh_and_edit(clean_temp_db, tmp_path):
+    from src.models.mcp import McpServerUpdateRequest
+
+    mcp, cfg, registry = _mcp_setup(clean_temp_db, tmp_path)
+    prompts = PromptsRepository(clean_temp_db)
+    prompts.set("memory", f"{GENERAL_LINE}\n- {REMINDER_LINE}\n- {CRM_LINE}")
+    svc = SystemService(db_manager=clean_temp_db)
+
+    # The two moves from the field report: one with an addition, one with null.
+    res = svc.relocate_memory_facts(
+        [
+            {
+                "agent_name": "mcp_maykeros_agent",
+                "memory_excerpt": REMINDER_LINE,
+                "related_tools": ["mcp_maykeros_agent_reminders_update"],
+                "backstory_addition": "Link a reminder to one of deal, company or contact.",
+            },
+            {
+                "agent_name": "mcp_maykeros_agent",
+                "memory_excerpt": CRM_LINE,
+                "related_tools": ["mcp_maykeros_agent_deals_list"],
+                "backstory_addition": None,
+            },
+        ]
+    )
+    assert len(res["applied"]) == 2, res
+    backstory = registry.get_agent_by_name("mcp_maykeros_agent").backstory
+    assert "Link a reminder to one of deal, company or contact." in backstory
+    assert CRM_LINE in backstory
+
+    # The settings page shows what is really injected, lessons included.
+    (listed,) = mcp.list_servers()
+    assert listed.backstory == backstory
+
+    # A tool refresh re-syncs the row without wiping the lessons.
+    mcp._sync_agent_row(cfg)
+    assert registry.get_agent_by_name("mcp_maykeros_agent").backstory == backstory
+
+    # Saving the edit form sends back what it showed: lessons are kept.
+    await mcp.update_server(cfg.id, McpServerUpdateRequest(backstory=listed.backstory))
+    assert registry.get_agent_by_name("mcp_maykeros_agent").backstory == backstory
+
+    # An explicit user edit still wins.
+    await mcp.update_server(cfg.id, McpServerUpdateRequest(backstory="Custom."))
+    assert registry.get_agent_by_name("mcp_maykeros_agent").backstory == "Custom."
+
+
+def test_default_mcp_backstory_is_reported_as_unset(clean_temp_db, tmp_path):
+    mcp, cfg, registry = _mcp_setup(clean_temp_db, tmp_path)
+    assert registry.get_agent_by_name("mcp_maykeros_agent").backstory
+    (listed,) = mcp.list_servers()
+    assert listed.backstory is None

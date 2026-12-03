@@ -844,7 +844,7 @@ class McpService(BaseService):
                     enabled=self._is_enabled(server_id),
                     has_credentials=bool(self.credentials_repo.get(f"mcp_{server_id}")),
                     intent_keywords=cfg.intent_keywords,
-                    backstory=cfg.backstory,
+                    backstory=self._effective_backstory(cfg),
                     tool_count=len(cfg.discovered_tools),
                     tool_names=[t.name for t in cfg.discovered_tools],
                 )
@@ -954,7 +954,7 @@ class McpService(BaseService):
         cfg = McpServerConfig.model_validate(data)
         self._configs[server_id] = cfg
         self._save_config(cfg)
-        self._sync_agent_row(cfg)
+        self._sync_agent_row(cfg, write_backstory=request.backstory is not None)
 
     async def refresh_tools(self, server_id: str) -> McpServerConfig:
         """Re-discover a server's tools and update the registry + agent row."""
@@ -1060,8 +1060,34 @@ class McpService(BaseService):
     # Agent/skill row synchronisation
     # ------------------------------------------------------------------
 
-    def _sync_agent_row(self, cfg: McpServerConfig) -> None:
-        """Create or update the agent/skill row that exposes this server."""
+    @staticmethod
+    def _default_backstory(cfg: McpServerConfig) -> str:
+        return (
+            f"You have access to the '{cfg.display_name}' MCP server. "
+            f"Use its tools to fulfil requests related to it."
+        )
+
+    def _effective_backstory(self, cfg: McpServerConfig) -> Optional[str]:
+        """The backstory actually injected for this server.
+
+        Once the agent row exists it is the source of truth: the operational-lessons
+        job appends tool lessons to it, so the config's copy can be behind. The
+        generated default is reported as ``None`` so the form shows its placeholder.
+        """
+        if self.agent_registry:
+            row = self.agent_registry.get_agent_by_name(f"mcp_{cfg.id}")
+            if row and row.backstory:
+                if row.backstory == self._default_backstory(cfg):
+                    return None
+                return row.backstory
+        return cfg.backstory
+
+    def _sync_agent_row(self, cfg: McpServerConfig, write_backstory: bool = False) -> None:
+        """Create or update the agent/skill row that exposes this server.
+
+        An existing row keeps its backstory unless the user set one
+        (``write_backstory``): lessons appended to it must survive a tool refresh.
+        """
         if not self.agent_registry:
             return
 
@@ -1069,24 +1095,20 @@ class McpService(BaseService):
         tool_names = [f"mcp_{cfg.id}_{t.name}" for t in cfg.discovered_tools]
         role = f"{cfg.display_name} (MCP server)"
         goal = cfg.description or f"Use the {cfg.display_name} MCP server's tools."
-        backstory = cfg.backstory or (
-            f"You have access to the '{cfg.display_name}' MCP server. "
-            f"Use its tools to fulfil requests related to it."
-        )
+        backstory = cfg.backstory or self._default_backstory(cfg)
 
         existing = self.agent_registry.get_agent_by_name(agent_name)
         if existing:
-            self.agent_registry.update_agent(
-                existing.id,
-                {
-                    "display_name": cfg.display_name,
-                    "role": role,
-                    "goal": goal,
-                    "backstory": backstory,
-                    "tools": tool_names,
-                    "intent_keywords": cfg.intent_keywords,
-                },
-            )
+            updates: Dict[str, Any] = {
+                "display_name": cfg.display_name,
+                "role": role,
+                "goal": goal,
+                "tools": tool_names,
+                "intent_keywords": cfg.intent_keywords,
+            }
+            if write_backstory or not existing.backstory:
+                updates["backstory"] = backstory
+            self.agent_registry.update_agent(existing.id, updates)
         else:
             self.agent_registry.create_agent(
                 name=agent_name,
