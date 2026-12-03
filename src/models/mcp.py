@@ -167,7 +167,7 @@ class McpServerCreateRequest(BaseModel):
     oauth_client_id: Optional[str] = Field(default=None, max_length=500)
     oauth_client_secret: Optional[str] = Field(default=None, max_length=2000)
     intent_keywords: List[str] = Field(default_factory=list)
-    backstory: Optional[str] = Field(default=None, max_length=8000)
+    backstory: Optional[str] = Field(default=None, max_length=5000)
 
 
 class McpCredentialsRequest(BaseModel):
@@ -240,7 +240,7 @@ class McpServerUpdateRequest(BaseModel):
 
     display_name: Optional[str] = Field(None, min_length=1, max_length=100)
     intent_keywords: Optional[List[str]] = None
-    backstory: Optional[str] = Field(default=None, max_length=8000)
+    backstory: Optional[str] = Field(default=None, max_length=5000)
 
 
 class McpTestResult(BaseModel):
