@@ -2075,7 +2075,7 @@ def define_system_tools():
             schema=create_tool_schema(
                 name="system_get_consolidation_context",
                 description=(
-                    "Read the memory prompt, soul prompt and every enabled agent's backstory "
+                    "Read the memory prompt and every enabled agent's backstory "
                     "with its currently assigned tools. Used by the operational-lessons "
                     "consolidation job. Returns no items when nothing changed since the last "
                     "run (unless force=true)."
@@ -2098,8 +2098,9 @@ def define_system_tools():
                     "backstory of the agent that owns all the related tools. Each move is "
                     "validated: the agent must exist and be enabled, every related tool must be "
                     "assigned to it, and memory_excerpt must exist verbatim in memory. Existing "
-                    "backstory text is never modified, only appended to. Pass agent_name='soul' "
-                    "with no addition to just drop a memory line that duplicates the soul prompt."
+                    "backstory text is never modified, only appended to; without a "
+                    "backstory_addition the memory line itself is appended. The soul prompt is "
+                    "personality only and never receives lessons: agent_name='soul' is rejected."
                 ),
                 parameters_model=RelocateMemoryFactsRequest,
             ),
