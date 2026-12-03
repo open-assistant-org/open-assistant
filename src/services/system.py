@@ -1113,7 +1113,10 @@ class SystemService:
         )
 
     def get_consolidation_context(self, force: bool = False) -> Dict[str, Any]:
-        """Return memory, soul and agent backstories/tools for the consolidation job.
+        """Return memory lines and agent backstories/tools for the consolidation job.
+
+        The soul prompt is part of the change fingerprint only: it is personality, not a
+        place for operational lessons, so it is not offered to the model.
 
         Deterministic, no LLM. When memory, soul and agents are unchanged since the
         last run (and ``force`` is false) it returns ``items == []`` so the recipe's
@@ -1163,7 +1166,6 @@ class SystemService:
                 "unchanged": False,
                 "total": len(items),
                 "items": items,
-                "soul": snap["soul"],
                 "agents": agents_out,
             }
         except Exception as e:
@@ -1176,9 +1178,12 @@ class SystemService:
         Every move is validated in code: the agent must exist and be enabled, all
         ``related_tools`` must be assigned to it, and ``memory_excerpt`` must occur
         verbatim in the memory prompt. Backstories are only ever appended to, and an
-        addition may not be longer than the memory line it replaces. ``agent_name`` of
-        ``"soul"`` or ``"memory"`` with no addition drops a memory line that duplicates
-        the soul prompt or another memory line.
+        addition may not be longer than the memory line it replaces. Without an
+        addition the memory line itself is appended, unless the backstory already
+        contains it, so a lesson is never removed from memory without landing in a
+        backstory. ``agent_name`` of ``"memory"`` with no addition drops a memory line
+        that is fully contained in another memory line. The soul prompt is personality
+        only and is never a destination: ``"soul"`` moves are rejected.
         """
         if not self._db_manager:
             return {"success": False, "error": "Database not available"}
@@ -1207,6 +1212,9 @@ class SystemService:
             rejected: List[Dict[str, Any]] = []
             backstories: Dict[str, str] = {}
 
+            def _norm(text: str) -> str:
+                return " ".join(text.split()).casefold()
+
             def _get(m: Any, key: str, default: Any = None) -> Any:
                 return m.get(key, default) if isinstance(m, dict) else getattr(m, key, default)
 
@@ -1221,7 +1229,17 @@ class SystemService:
                     rejected.append({**summary, "reason": "excerpt not found in memory"})
                     continue
 
-                if agent_name not in ("soul", "memory"):
+                if agent_name == "soul":
+                    rejected.append(
+                        {
+                            **summary,
+                            "reason": "soul is not an agent: move the lesson to the agent "
+                            "that owns its tools, or leave it in memory",
+                        }
+                    )
+                    continue
+
+                if agent_name != "memory":
                     agent = registry.get_agent_by_name(agent_name)
                     if not agent or not agent.enabled:
                         rejected.append({**summary, "reason": "unknown or disabled agent"})
@@ -1244,15 +1262,16 @@ class SystemService:
                             }
                         )
                         continue
-                    if addition:
-                        current = backstories.get(agent_name, agent.backstory or "")
-                        line = "- " + addition.lstrip("-•* ").strip()
-                        if line.lstrip("- ") not in current:
-                            current = current + "\n" + line
-                            registry.update_agent(agent.id, {"backstory": current})
-                        backstories[agent_name] = current
+                    current = backstories.get(agent_name, agent.backstory or "")
+                    # No addition: keep the memory line itself, so the lesson is never
+                    # dropped on the model's word that the backstory "already says it".
+                    lesson = (addition or excerpt).lstrip("-•* ").strip()
+                    if _norm(lesson) not in _norm(current):
+                        current = current + "\n- " + lesson
+                        registry.update_agent(agent.id, {"backstory": current})
+                    backstories[agent_name] = current
                 elif addition:
-                    rejected.append({**summary, "reason": "soul/memory drops cannot add text"})
+                    rejected.append({**summary, "reason": "memory drops cannot add text"})
                     continue
 
                 remaining = memory.replace(excerpt, "", 1)

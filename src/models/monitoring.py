@@ -164,7 +164,7 @@ class MemoryMove(BaseModel):
 
     agent_name: str = Field(
         ...,
-        description="Name of the agent whose backstory should receive the lesson, or 'soul' to just drop a line that duplicates the soul prompt.",
+        description="Name of the agent whose backstory should receive the lesson, or 'memory' to drop a line fully contained in another memory line. 'soul' is not an agent and is rejected.",
     )
     memory_excerpt: str = Field(
         ...,
@@ -177,7 +177,7 @@ class MemoryMove(BaseModel):
     )
     backstory_addition: Optional[str] = Field(
         default=None,
-        description="Concise lesson to append to the END of the agent backstory. Omit if the backstory already covers the fact.",
+        description="Concise lesson to append to the END of the agent backstory. If omitted, the memory line itself is appended (unless the backstory already contains it).",
     )
 
 

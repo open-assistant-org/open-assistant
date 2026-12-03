@@ -86,12 +86,22 @@ def test_relocate_is_idempotent_and_skips_next_run(env):
     assert res["rejected"] and registry.get_agent_by_name(owner.name).backstory == backstory
 
 
-def test_duplicate_only_move_just_removes_line(env):
+def test_move_without_addition_appends_the_memory_line(env):
+    """No addition must not mean "just delete": the lesson lands in the backstory."""
     svc, registry, prompts, owner, *_ = env
     old = registry.get_agent_by_name(owner.name).backstory
     res = svc.relocate_memory_facts([_move(owner, backstory_addition=None)])
     assert len(res["applied"]) == 1
-    assert registry.get_agent_by_name(owner.name).backstory == old
+    assert registry.get_agent_by_name(owner.name).backstory == f"{old}\n- {CAL_LINE}"
+    assert CAL_LINE not in prompts.get_value("memory")
+
+
+def test_move_without_addition_skips_append_when_backstory_has_it(env):
+    svc, registry, prompts, owner, *_ = env
+    registry.update_agent(owner.id, {"backstory": f"Intro.\n-  {CAL_LINE.upper()}"})
+    res = svc.relocate_memory_facts([_move(owner, backstory_addition=None)])
+    assert len(res["applied"]) == 1
+    assert registry.get_agent_by_name(owner.name).backstory == f"Intro.\n-  {CAL_LINE.upper()}"
     assert CAL_LINE not in prompts.get_value("memory")
 
 
@@ -114,7 +124,7 @@ def test_rejected_moves(env):
             _move(owner, related_tools=[]),  # no tools given
             _move(owner, memory_excerpt="not in memory"),
             _move(owner, agent_name="ghost"),
-            _move(owner, agent_name="soul"),  # soul cannot receive text
+            _move(owner, agent_name="soul"),  # soul is not an agent
         ]
     )
     assert res["applied"] == [] and len(res["rejected"]) == 6
@@ -128,13 +138,26 @@ def test_disabled_agent_rejected(env):
     assert res["rejected"][0]["reason"] == "unknown or disabled agent"
 
 
-def test_soul_duplicate_line_is_dropped(env):
-    svc, _, prompts, *_ = env
+def test_soul_is_never_a_destination(env):
+    """A "soul" move used to delete any memory line unchecked; it is now rejected."""
+    svc, _, prompts, owner, *_ = env
+    soul_before = prompts.get_value("soul")
+    before = prompts.get_value("memory")
     res = svc.relocate_memory_facts(
-        [{"agent_name": "soul", "memory_excerpt": GENERAL_LINE, "backstory_addition": None}]
+        [
+            {"agent_name": "soul", "memory_excerpt": GENERAL_LINE, "backstory_addition": None},
+            {"agent_name": "soul", "memory_excerpt": CAL_LINE, "related_tools": [CAL_TOOL]},
+        ]
     )
-    assert len(res["applied"]) == 1
-    assert GENERAL_LINE not in prompts.get_value("memory")
+    assert res["applied"] == [] and len(res["rejected"]) == 2
+    assert all("soul is not an agent" in r["reason"] for r in res["rejected"])
+    assert prompts.get_value("memory") == before
+    assert prompts.get_value("soul") == soul_before
+
+
+def test_context_does_not_offer_the_soul(env):
+    svc, *_ = env
+    assert "soul" not in svc.get_consolidation_context()
 
 
 def test_seeded_job_and_system_agent(clean_temp_db):
@@ -150,6 +173,19 @@ def test_seeded_job_and_system_agent(clean_temp_db):
     assert system.tools.count("system_get_consolidation_context") == 1
     assert system.tools.count("system_relocate_memory_facts") == 1
     assert system.backstory.startswith("You are the system introspection agent")
+    # 066: the decide prompt never offers the soul, and the system agent knows why.
+    assert 'never use agent_name "soul"' in steps[1]["prompt_template"]
+    assert 'agent_name "soul" and no backstory_addition' not in steps[1]["prompt_template"]
+    assert steps[1]["allowed_tools"] == [] and steps[2]["variable_as_param"] == "moves"
+    assert "returns memory, soul" not in system.backstory
+    assert "never put operational lessons there" in system.backstory
+
+
+def test_nightly_soul_job_cannot_write_operational_lessons(clean_temp_db):
+    steps = CronJobRepository(clean_temp_db).get_job("cron-system-soul")["steps"]
+    assert steps[2]["allowed_tools"] == []
+    assert "Never output operational lessons" in steps[2]["prompt_template"]
+    assert steps[3]["allowed_tools"] == ["system_get_prompt", "system_update_soul_prompt"]
 
 
 def test_skip_guard_trips_on_unchanged_output(env):
@@ -314,3 +350,97 @@ def test_no_backup_written_when_nothing_applied(env):
     svc, _, _, owner, _, db = env
     svc.relocate_memory_facts([_move(owner, memory_excerpt="absent")])
     assert SettingsRepository(db).get("system.memory_prompt_backup") is None
+
+
+# --- MCP agents: the agent row, not the server config, holds the lessons ---------
+
+
+def _mcp_setup(clean_temp_db, tmp_path):
+    from unittest.mock import MagicMock, patch
+
+    from src.models.mcp import McpDiscoveredTool, McpServerConfig
+    from src.services.mcp_service import McpService
+
+    registry = AgentRegistry(clean_temp_db)
+    settings_repo = MagicMock()
+    settings_repo.get.return_value = "true"
+    with patch.object(McpService, "_load_all_configs"):
+        mcp = McpService(
+            settings_repo=settings_repo,
+            credentials_repo=MagicMock(),
+            data_dir=str(tmp_path),
+            agent_registry=registry,
+        )
+    cfg = McpServerConfig(
+        id="example_server",
+        display_name="Example Server",
+        url="https://example.com/mcp",
+        auth_type="none",
+        discovered_tools=[
+            McpDiscoveredTool(name=n, description="d", input_schema={})
+            for n in ("item_update", "item_list", "other_list")
+        ],
+    )
+    mcp._configs = {cfg.id: cfg}
+    mcp._save_config(cfg)
+    mcp._sync_agent_row(cfg)
+    return mcp, cfg, registry
+
+
+TOOL_LINE = "Pass the id argument as a string to the item tools"
+INFO_LINE = "This server exposes example items and lists"
+
+
+@pytest.mark.asyncio
+async def test_lessons_reach_mcp_agent_and_survive_refresh_and_edit(clean_temp_db, tmp_path):
+    from src.models.mcp import McpServerUpdateRequest
+
+    mcp, cfg, registry = _mcp_setup(clean_temp_db, tmp_path)
+    prompts = PromptsRepository(clean_temp_db)
+    prompts.set("memory", f"{GENERAL_LINE}\n- {TOOL_LINE}\n- {INFO_LINE}")
+    svc = SystemService(db_manager=clean_temp_db)
+
+    # The two moves from the field report: one with an addition, one with null.
+    res = svc.relocate_memory_facts(
+        [
+            {
+                "agent_name": "mcp_example_server",
+                "memory_excerpt": TOOL_LINE,
+                "related_tools": ["mcp_example_server_item_update"],
+                "backstory_addition": "Pass id as a string.",
+            },
+            {
+                "agent_name": "mcp_example_server",
+                "memory_excerpt": INFO_LINE,
+                "related_tools": ["mcp_example_server_other_list"],
+                "backstory_addition": None,
+            },
+        ]
+    )
+    assert len(res["applied"]) == 2, res
+    backstory = registry.get_agent_by_name("mcp_example_server").backstory
+    assert "Pass id as a string." in backstory
+    assert INFO_LINE in backstory
+
+    # The settings page shows what is really injected, lessons included.
+    (listed,) = mcp.list_servers()
+    assert listed.backstory == backstory
+
+    # A tool refresh re-syncs the row without wiping the lessons.
+    mcp._sync_agent_row(cfg)
+    assert registry.get_agent_by_name("mcp_example_server").backstory == backstory
+
+    # Saving the edit form sends back what it showed: lessons are kept.
+    await mcp.update_server(cfg.id, McpServerUpdateRequest(backstory=listed.backstory))
+    assert registry.get_agent_by_name("mcp_example_server").backstory == backstory
+
+    # An explicit user edit still wins.
+    await mcp.update_server(cfg.id, McpServerUpdateRequest(backstory="Custom."))
+    assert registry.get_agent_by_name("mcp_example_server").backstory == "Custom."
+
+
+def test_default_mcp_backstory_is_reported_as_unset(clean_temp_db, tmp_path):
+    mcp, cfg, registry = _mcp_setup(clean_temp_db, tmp_path)
+    assert registry.get_agent_by_name("mcp_example_server").backstory
+    (listed,) = mcp.list_servers()
+    assert listed.backstory is None
