@@ -17,19 +17,25 @@ class NotifyOwnerRequest(BaseModel):
     """Request model for notifying the owner via WhatsApp or Slack."""
 
     message: str = Field(..., description="Message text to send to the owner")
-    channel: Literal["whatsapp", "slack", "team"] = Field(
+    channel: Literal["whatsapp", "slack"] = Field(
         default="whatsapp",
         description=(
             "Channel to use for the notification. "
             "'whatsapp' (default) sends via WhatsApp using the configured phone number; "
-            "'slack' sends via Slack using the configured default channel; "
-            "'team' posts to the workspace team channel (managed instances only)."
+            "'slack' sends via Slack using the configured default channel."
         ),
     )
+
+
+class NotifyTeamRequest(BaseModel):
+    """Request model for posting to the workspace team channel (managed instances)."""
+
+    message: str = Field(..., description="Message text to post in the team channel")
     mention: Optional[str] = Field(
         default=None,
         description=(
-            "Only with channel='team': email of ONE teammate to notify (see list_team_members)."
+            "Email of ONE teammate to tag, from list_team_members. They get a push "
+            "notification, or an email when push is off. Omit to post without tagging anyone."
         ),
     )
 

@@ -744,6 +744,14 @@ class ToolExecutor:
         elif tool_name == "notify_owner":
             return await self._offload(self._handle_notify_owner, arguments)
 
+        elif tool_name == "notify_team":
+            return await self._offload(
+                platform_team.post,
+                self._settings_repo(),
+                arguments.get("message", ""),
+                arguments.get("mention"),
+            )
+
         elif tool_name == "list_team_members":
             return await self._offload(platform_team.list_members, self._settings_repo())
 
@@ -970,6 +978,9 @@ class ToolExecutor:
         """Handle create_cron_job tool call."""
         if not self.cron_job_service:
             return {"error": "Cron job service not available"}
+        problem = self._check_team_steps(arguments)
+        if problem:
+            return problem
         job = self.cron_job_service.create_job(**arguments)
         return {
             "message": f"Created cron job '{job['name']}' (ID: {job['job_id']})",
@@ -979,6 +990,17 @@ class ToolExecutor:
             "job_type": job["job_type"],
             "enabled": job["enabled"],
         }
+
+    def _check_team_steps(self, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """A job that pins notify_team must be able to post, and its mention must be a teammate."""
+        for step in [arguments, *(arguments.get("steps") or [])]:
+            if step.get("tool_name") != "notify_team":
+                continue
+            mention = (step.get("tool_parameters") or {}).get("mention")
+            problem = platform_team.check_mention(self._settings_repo(), mention)
+            if problem:
+                return {"error": f"Job not saved: {problem}"}
+        return None
 
     def _handle_list_cron_jobs(self, arguments: Dict[str, Any]) -> Any:
         """Handle list_cron_jobs tool call."""
@@ -1018,6 +1040,9 @@ class ToolExecutor:
         """Handle update_cron_job tool call."""
         if not self.cron_job_service:
             return {"error": "Cron job service not available"}
+        problem = self._check_team_steps(arguments)
+        if problem:
+            return problem
         job_id = arguments.pop("job_id")
         job = self.cron_job_service.update_job(job_id, arguments)
         if not job:
@@ -1148,15 +1173,13 @@ class ToolExecutor:
             elif sl_on:
                 channel = "slack"
             elif platform_team.enabled(team_repo):
-                channel = "team"
+                # Managed instance with no WhatsApp or Slack: the team channel
+                return platform_team.post(team_repo, message)
             else:
                 return {
                     "success": False,
                     "error": "Neither WhatsApp nor Slack is enabled. Enable one in settings.",
                 }
-
-        if channel == "team":
-            return platform_team.post(team_repo, message, arguments.get("mention"))
 
         if channel == "whatsapp":
             if not whatsapp_service:
@@ -1221,7 +1244,7 @@ class ToolExecutor:
         else:
             return {
                 "success": False,
-                "error": f"Unknown channel '{channel}'. Supported values: 'whatsapp', 'slack', 'team'.",
+                "error": f"Unknown channel '{channel}'. Supported values: 'whatsapp', 'slack'.",
             }
 
     def _settings_repo(self) -> Any:

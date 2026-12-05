@@ -4,6 +4,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from src.core.repositories.settings import SettingsRepository
 from src.core.tools.schema import ToolSchema
+from src.services import platform_team
 from src.utils.settings import settings_truthy
 
 
@@ -91,7 +92,6 @@ class ToolRegistry:
             "notion": "notion.enabled",
             "nextcloud": "nextcloud.enabled",
             "whatsapp": "whatsapp.enabled",
-            "team": "team.enabled",
             "brave": "brave.enabled",
             "browser": "browser.enabled",
             "google_news": "google_news.enabled",
@@ -111,8 +111,13 @@ class ToolRegistry:
             if tool.service_name == "messaging":
                 wa = settings_truthy(settings_repo.get("whatsapp.enabled"))
                 sl = settings_truthy(settings_repo.get("slack.enabled"))
-                tm = settings_truthy(settings_repo.get("team.enabled"))
-                if wa or sl or tm:
+                if wa or sl or platform_team.enabled(settings_repo):
+                    enabled_tools.append(tool.schema)
+                continue
+
+            # Team channel tools: managed instances only (managed key + platform settings)
+            if tool.service_name == "team":
+                if platform_team.enabled(settings_repo):
                     enabled_tools.append(tool.schema)
                 continue
 

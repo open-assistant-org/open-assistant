@@ -207,6 +207,7 @@ from src.models.whatsapp import (
     GetStatusRequest,
     ListTeamMembersRequest,
     NotifyOwnerRequest,
+    NotifyTeamRequest,
     SendMessageRequest,
     WebhookConfigRequest,
 )
@@ -1856,14 +1857,31 @@ def define_whatsapp_tools():
                     "If omitted, WhatsApp is used when enabled; Slack is used as a fallback when only Slack is enabled. "
                     "The phone number (WhatsApp) and default channel ID (Slack) are resolved automatically from settings. "
                     "The tool will inform you if the chosen channel is not enabled or not fully configured. "
-                    "On managed workspaces channel 'team' posts to the team channel that everyone in the "
-                    "workspace reads; it is used automatically when WhatsApp and Slack are off. To make sure "
-                    "one teammate sees it, pass 'mention' with their email from list_team_members."
+                    "On managed workspaces, when WhatsApp and Slack are off, the message is posted to the team channel."
                 ),
                 parameters_model=NotifyOwnerRequest,
             ),
             executor=None,
             service_name="messaging",
+        )
+    )
+
+    # Notify Team (managed workspaces)
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="notify_team",
+                description=(
+                    "Post a message to the workspace team channel, which every member of the team reads "
+                    "(managed workspaces). Use this like notify_owner when the whole team should know: "
+                    "scheduled task results, alerts, status updates. To make sure one specific person "
+                    "sees it, pass 'mention' with their email (call list_team_members first); they get "
+                    "a push notification, or an email when push is off. Only one person can be tagged."
+                ),
+                parameters_model=NotifyTeamRequest,
+            ),
+            executor=None,
+            service_name="team",
         )
     )
 
