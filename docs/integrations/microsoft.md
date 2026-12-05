@@ -190,9 +190,41 @@ draft = microsoft_agent.create_draft(
     body="<p>Hi,</p><p>Here are the notes...</p>",
     body_type="html",  # or "text"
     cc=["cc@example.com"],  # Optional
-    bcc=["bcc@example.com"]  # Optional
+    bcc=["bcc@example.com"],  # Optional
+    attachment_paths=["/app/data/outputs/report.pdf"],  # Optional: local files
+    copy_attachments_from_message_id="AAMk...",  # Optional: copy another email's/draft's attachments
+    copy_attachment_ids=["AAMk...AttId"],  # Optional: only these attachments
 )
 ```
+
+Attachments under 3 MB are added in one request; larger ones (up to Outlook's 150 MB limit)
+go through an upload session. Inline images are copied with their `contentId`, so `cid:`
+references in an HTML body keep working. Attached Outlook items (a forwarded email) and
+cloud-link attachments can't be copied as files and are reported under `attachments_skipped`.
+
+**Replicating a draft**: ask the assistant to "send my draft *X* to these people, with its
+attachments". It reads the draft with `outlook_get_email` (which lists the attachment IDs)
+and calls `outlook_create_draft` with `copy_attachments_from_message_id` set to the draft's ID.
+
+### Create Reply / Forward Draft
+
+```python
+# Tool call arguments for outlook_create_reply_draft (OutlookService.create_reply_draft)
+draft = outlook_service.create_reply_draft(
+    message_id="AAMk...",
+    mode="reply",  # "reply", "reply_all" or "forward"
+    body="Thanks, I'll get back to you Friday.",
+    body_type="text",  # or "html"
+    to=None,  # replaces the pre-filled recipients; required for "forward"
+    cc=["extra@example.com"],  # added to the pre-filled CC
+)
+```
+
+Outlook creates the draft in the same conversation, with the `RE:`/`FW:` subject and the
+original email quoted below. Your text is inserted above the quote instead of replacing it.
+A forward also keeps the original attachments, so `copy_attachments_from_message_id` is ignored
+for forwards (it would duplicate them). The same attachment options as `create_draft` are
+otherwise accepted. Exposed to the assistant as `outlook_create_reply_draft`.
 
 ### Send Email
 

@@ -195,6 +195,84 @@ def _summarize_email(msg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+_UNCOPYABLE_ATTACHMENT = {
+    "#microsoft.graph.itemAttachment": (
+        "Attached Outlook item (email/event/contact); it can't be copied as a file"
+    ),
+    "#microsoft.graph.referenceAttachment": (
+        "Cloud link (OneDrive/SharePoint); share the link in the body instead"
+    ),
+}
+
+
+def _recipients(addresses: List[str]) -> List[Dict[str, Any]]:
+    return [{"emailAddress": {"address": addr}} for addr in addresses]
+
+
+def _attachment_summary(att: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact attachment metadata for tool results."""
+    kind = att.get("@odata.type", "#microsoft.graph.fileAttachment").rsplit(".", 1)[-1]
+    return {
+        "id": att.get("id", ""),
+        "name": att.get("name", ""),
+        "contentType": att.get("contentType"),
+        "size": att.get("size"),
+        "isInline": bool(att.get("isInline")),
+        "type": kind,
+    }
+
+
+def _draft_summary(draft: Dict[str, Any]) -> Dict[str, Any]:
+    """Compact representation of a created draft (the full body can be very long)."""
+
+    def _addrs(recipients):
+        return [
+            r["emailAddress"]["address"]
+            for r in (recipients or [])
+            if r.get("emailAddress", {}).get("address")
+        ]
+
+    return {
+        "id": draft.get("id", ""),
+        "subject": draft.get("subject", ""),
+        "toRecipients": _addrs(draft.get("toRecipients")),
+        "ccRecipients": _addrs(draft.get("ccRecipients")),
+        "bccRecipients": _addrs(draft.get("bccRecipients")),
+        "conversationId": draft.get("conversationId"),
+        "webLink": draft.get("webLink"),
+        "isDraft": draft.get("isDraft", True),
+    }
+
+
+_BODY_OPEN_TAG = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
+
+
+def _prepend_to_body(existing: Dict[str, Any], new_text: str, new_type: str) -> Dict[str, Any]:
+    """
+    Put ``new_text`` above the quoted original in a reply/forward draft body.
+
+    Outlook pre-fills the draft with the quoted thread; replacing the body would
+    drop it, so the new content is inserted at the top instead.
+    """
+    existing_content = existing.get("content") or ""
+    if (existing.get("contentType") or "html").lower() == "text":
+        text = _html_to_text(new_text) if new_type == "html" else new_text
+        return {"contentType": "Text", "content": f"{text}\n\n{existing_content}"}
+
+    if new_type == "html":
+        fragment = new_text
+    else:
+        fragment = html.escape(new_text).replace("\r\n", "\n").replace("\n", "<br>\n")
+    fragment = f"<div>{fragment}</div>\n"
+
+    match = _BODY_OPEN_TAG.search(existing_content)
+    if match:
+        content = existing_content[: match.end()] + fragment + existing_content[match.end() :]
+    else:
+        content = fragment + existing_content
+    return {"contentType": "HTML", "content": content}
+
+
 class OutlookService(BaseService):
     """Service for Outlook/Microsoft Graph integration."""
 
@@ -373,7 +451,17 @@ class OutlookService(BaseService):
             Message object
         """
         client = self._get_client()
-        return client.get_message(message_id=message_id)
+        message = client.get_message(message_id=message_id)
+        if message.get("hasAttachments"):
+            # Expose attachment IDs so outlook_get_attachment and the draft tools
+            # can reference them (the message itself only says hasAttachments).
+            try:
+                message["attachments"] = [
+                    _attachment_summary(a) for a in client.list_attachments(message_id)
+                ]
+            except Exception as e:
+                logger.warning(f"Could not list attachments for message: {e}")
+        return message
 
     def search_emails(
         self, query: str, folder: str = "inbox", limit: int = 20, summary_mode: bool = True
@@ -404,9 +492,12 @@ class OutlookService(BaseService):
         body_type: str = "text",
         cc: Optional[List[str]] = None,
         bcc: Optional[List[str]] = None,
+        attachment_paths: Optional[List[str]] = None,
+        copy_attachments_from_message_id: Optional[str] = None,
+        copy_attachment_ids: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
-        Create an email draft in Outlook.
+        Create an email draft in Outlook, optionally with attachments.
 
         Args:
             to: Recipients
@@ -415,14 +506,184 @@ class OutlookService(BaseService):
             body_type: Body type (text or html)
             cc: CC recipients
             bcc: BCC recipients
+            attachment_paths: Local files to attach
+            copy_attachments_from_message_id: Message whose attachments are copied over
+            copy_attachment_ids: Subset of that message's attachments to copy
 
         Returns:
-            Created draft
+            Summary of the created draft, with the attachments added or skipped
         """
         client = self._get_client()
-        return client.create_draft(
+        draft = client.create_draft(
             to=to, subject=subject, body=body, body_type=body_type, cc=cc, bcc=bcc
         )
+        result = _draft_summary(draft)
+        result.update(
+            self._attach_to_draft(
+                client,
+                draft["id"],
+                attachment_paths,
+                copy_attachments_from_message_id,
+                copy_attachment_ids,
+            )
+        )
+        return result
+
+    def create_reply_draft(
+        self,
+        message_id: str,
+        mode: str = "reply",
+        body: str = "",
+        body_type: str = "text",
+        to: Optional[List[str]] = None,
+        cc: Optional[List[str]] = None,
+        bcc: Optional[List[str]] = None,
+        attachment_paths: Optional[List[str]] = None,
+        copy_attachments_from_message_id: Optional[str] = None,
+        copy_attachment_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Draft a reply, reply-all or forward that keeps the original email quoted below.
+
+        Outlook creates the draft (recipients, "RE:"/"FW:" subject, threading and the
+        quoted original); the new text is then inserted above the quote rather than
+        replacing it.
+
+        Args:
+            message_id: Message being answered
+            mode: 'reply', 'reply_all' or 'forward'
+            body: New text placed above the quoted original
+            body_type: Body type of ``body`` (text or html)
+            to: Replaces the pre-filled recipients (required in practice for forward)
+            cc: Extra CC recipients, added to the pre-filled ones
+            bcc: BCC recipients
+            attachment_paths: Local files to attach
+            copy_attachments_from_message_id: Message whose attachments are copied over
+            copy_attachment_ids: Subset of that message's attachments to copy
+
+        Returns:
+            Summary of the created draft, with the attachments added or skipped
+        """
+        if mode == "forward" and not to:
+            # Graph pre-fills no recipients on a forward; fail before creating an orphan draft.
+            raise ValueError("'to' must list at least one recipient when mode is 'forward'")
+
+        # createForward already copies the original's attachments, so copying them again
+        # would put every file on the draft twice.
+        ignored_copy = mode == "forward" and bool(copy_attachments_from_message_id)
+        if ignored_copy:
+            copy_attachments_from_message_id = None
+            copy_attachment_ids = None
+
+        client = self._get_client()
+        draft = client.create_reply_draft(message_id=message_id, mode=mode)
+
+        updates: Dict[str, Any] = {}
+        if body:
+            updates["body"] = _prepend_to_body(draft.get("body") or {}, body, body_type)
+        if to:
+            updates["toRecipients"] = _recipients(to)
+        if cc:
+            existing = draft.get("ccRecipients") or []
+            known = {(r.get("emailAddress") or {}).get("address", "").lower() for r in existing}
+            updates["ccRecipients"] = existing + _recipients(
+                [a for a in cc if a.lower() not in known]
+            )
+        if bcc:
+            updates["bccRecipients"] = _recipients(bcc)
+        if updates:
+            draft = client.update_message(draft["id"], updates)
+
+        result = _draft_summary(draft)
+        result["mode"] = mode
+        result.update(
+            self._attach_to_draft(
+                client,
+                draft["id"],
+                attachment_paths,
+                copy_attachments_from_message_id,
+                copy_attachment_ids,
+            )
+        )
+        if ignored_copy:
+            result["note"] = (
+                "copy_attachments_from_message_id was ignored: a forward already carries the "
+                "original email's attachments."
+            )
+        return result
+
+    @staticmethod
+    def _attach_to_draft(
+        client: OutlookClient,
+        draft_id: str,
+        attachment_paths: Optional[List[str]] = None,
+        copy_from_message_id: Optional[str] = None,
+        copy_attachment_ids: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Attach local files and/or copy another message's attachments onto a draft.
+
+        Each attachment is handled on its own: a failure is reported under
+        ``attachments_skipped`` instead of raising, because the draft already
+        exists and retrying the whole tool call would create a duplicate.
+        """
+        import base64
+        import mimetypes
+        import os
+
+        added: List[str] = []
+        skipped: List[Dict[str, str]] = []
+
+        for path in attachment_paths or []:
+            name = os.path.basename(path) or path
+            try:
+                with open(path, "rb") as f:
+                    data = f.read()
+                client.add_attachment(
+                    draft_id, name, data, content_type=mimetypes.guess_type(name)[0]
+                )
+                added.append(name)
+            except Exception as e:
+                skipped.append({"name": name, "reason": str(e)})
+
+        if copy_from_message_id:
+            wanted = set(copy_attachment_ids or [])
+            try:
+                source_attachments = client.list_attachments(copy_from_message_id)
+            except Exception as e:
+                source_attachments = []
+                skipped.append(
+                    {"name": "(all)", "reason": f"Could not list source attachments: {e}"}
+                )
+            for att in source_attachments:
+                if wanted and att.get("id") not in wanted:
+                    continue
+                name = att.get("name") or "attachment"
+                kind = att.get("@odata.type", "#microsoft.graph.fileAttachment")
+                if kind != "#microsoft.graph.fileAttachment":
+                    skipped.append({"name": name, "reason": _UNCOPYABLE_ATTACHMENT.get(kind, kind)})
+                    continue
+                try:
+                    full = client.get_attachment(copy_from_message_id, att["id"])
+                    client.add_attachment(
+                        draft_id,
+                        name,
+                        base64.b64decode(full.get("contentBytes") or ""),
+                        content_type=full.get("contentType"),
+                        is_inline=bool(full.get("isInline")),
+                        content_id=full.get("contentId"),
+                    )
+                    added.append(name)
+                except Exception as e:
+                    skipped.append({"name": name, "reason": str(e)})
+            missing = wanted - {a.get("id") for a in source_attachments}
+            for att_id in sorted(missing):
+                skipped.append({"name": att_id, "reason": "Attachment ID not found on message"})
+
+        result: Dict[str, Any] = {"attachments_added": added}
+        if skipped:
+            result["attachments_skipped"] = skipped
+        return result
 
     def get_attachment(
         self,
@@ -447,6 +708,16 @@ class OutlookService(BaseService):
 
         client = self._get_client()
         result = client.get_attachment(message_id=message_id, attachment_id=attachment_id)
+
+        kind = result.get("@odata.type", "#microsoft.graph.fileAttachment")
+        if kind != "#microsoft.graph.fileAttachment":
+            return {
+                "filename": filename or result.get("name", ""),
+                "size": result.get("size"),
+                "extracted_text": None,
+                "format": kind.rsplit(".", 1)[-1],
+                "message": _UNCOPYABLE_ATTACHMENT.get(kind, "Not a file attachment"),
+            }
 
         content_bytes_b64 = result.get("contentBytes", "")
         file_data = base64.b64decode(content_bytes_b64) if content_bytes_b64 else b""

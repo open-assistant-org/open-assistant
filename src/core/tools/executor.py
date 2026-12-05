@@ -11,6 +11,8 @@ from src.core.concurrency import get_browser_semaphore, get_search_semaphore, ru
 from src.core.turn_context import get_turn
 from src.core.tools.registry import get_tool_registry
 from src.models.nextcloud import UploadFileRequest as NextcloudUploadFileRequest
+from src.models.outlook import CreateDraftRequest as OutlookCreateDraftRequest
+from src.models.outlook import CreateReplyDraftRequest as OutlookCreateReplyDraftRequest
 from src.models.outlook import SharePointUploadFileRequest
 from src.models.outlook import UploadFileRequest as OutlookUploadFileRequest
 from src.utils.logger import get_logger
@@ -592,7 +594,11 @@ class ToolExecutor:
         elif tool_name == "outlook_search_emails":
             return await self._offload(service.search_emails, **arguments)
         elif tool_name == "outlook_create_draft":
-            return await self._offload(service.create_draft, **arguments)
+            validated = OutlookCreateDraftRequest.model_validate(arguments)
+            return await self._offload(service.create_draft, **validated.model_dump())
+        elif tool_name == "outlook_create_reply_draft":
+            validated = OutlookCreateReplyDraftRequest.model_validate(arguments)
+            return await self._offload(service.create_reply_draft, **validated.model_dump())
         elif tool_name == "outlook_list_calendars":
             return await self._offload(service.list_calendars)
         elif tool_name == "outlook_list_events":
