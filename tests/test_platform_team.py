@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import httpx
@@ -129,7 +130,7 @@ def test_migration_teaches_the_communication_agent(test_db_path):
     assert "list_team_members" in tools and '"teammate"' in keywords
     assert "channel='team'" in backstory and "list_team_members" in backstory
     # Running it again changes nothing
-    sql = open("src/core/migrations/067_team_channel_tools.sql").read()
+    sql = Path("src/core/migrations/067_team_channel_tools.sql").read_text()
     conn.executescript(sql)
     assert (
         conn.execute("SELECT tools FROM agent_definitions WHERE name='communication'")
