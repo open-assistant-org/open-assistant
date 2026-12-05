@@ -16,6 +16,7 @@ from src.models.outlook import CreateReplyDraftRequest as OutlookCreateReplyDraf
 from src.models.outlook import SharePointUploadFileRequest
 from src.models.outlook import UploadFileRequest as OutlookUploadFileRequest
 from src.utils.logger import get_logger
+from src.services import platform_team
 from src.utils.settings import settings_truthy
 
 logger = get_logger(__name__)
@@ -295,7 +296,7 @@ class ToolExecutor:
         # or Slack in the registry; it has no service instance because
         # _handle_notify_owner resolves the whatsapp/slack services itself. Let it
         # fall through to _route_tool_call instead of short-circuiting.
-        if not service and tool.service_name != "messaging":
+        if not service and tool.service_name not in ("messaging", "team"):
             error_result = {
                 "success": False,
                 "error": f"Service not available: {tool.service_name}",
@@ -749,6 +750,17 @@ class ToolExecutor:
         elif tool_name == "notify_owner":
             return await self._offload(self._handle_notify_owner, arguments)
 
+        elif tool_name == "notify_team":
+            return await self._offload(
+                platform_team.post,
+                self._settings_repo(),
+                arguments.get("message", ""),
+                arguments.get("mention"),
+            )
+
+        elif tool_name == "list_team_members":
+            return await self._offload(platform_team.list_members, self._settings_repo())
+
         # Google News tools (no API key required)
         elif tool_name == "google_news_top_headlines":
             return await self._offload(service.google_news_top_headlines)
@@ -936,13 +948,16 @@ class ToolExecutor:
 
         # Cron job tools
         elif tool_name == "create_cron_job":
-            return self._handle_create_cron_job(arguments)
+            # The team check calls the platform: keep that off the event loop
+            problem = await self._offload(self._check_team_steps, arguments)
+            return problem or self._handle_create_cron_job(arguments)
         elif tool_name == "list_cron_jobs":
             return self._handle_list_cron_jobs(arguments)
         elif tool_name == "get_cron_job":
             return self._handle_get_cron_job(arguments)
         elif tool_name == "update_cron_job":
-            return self._handle_update_cron_job(arguments)
+            problem = await self._offload(self._check_team_steps, arguments)
+            return problem or self._handle_update_cron_job(arguments)
         elif tool_name == "delete_cron_job":
             return self._handle_delete_cron_job(arguments)
         elif tool_name == "toggle_cron_job":
@@ -981,6 +996,17 @@ class ToolExecutor:
             "job_type": job["job_type"],
             "enabled": job["enabled"],
         }
+
+    def _check_team_steps(self, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """A job that pins notify_team must be able to post, and its mention must be a teammate."""
+        for step in [arguments, *(arguments.get("steps") or [])]:
+            if step.get("tool_name") != "notify_team":
+                continue
+            mention = (step.get("tool_parameters") or {}).get("mention")
+            problem = platform_team.check_mention(self._settings_repo(), mention)
+            if problem:
+                return {"error": f"Job not saved: {problem}"}
+        return None
 
     def _handle_list_cron_jobs(self, arguments: Dict[str, Any]) -> Any:
         """Handle list_cron_jobs tool call."""
@@ -1131,6 +1157,7 @@ class ToolExecutor:
 
         whatsapp_service = self.services.get("whatsapp")
         slack_service = self.services.get("slack")
+        team_repo = self._settings_repo()
 
         auto_channel = channel is None
         if channel is None:
@@ -1148,6 +1175,9 @@ class ToolExecutor:
                 channel = "whatsapp"
             elif sl_on:
                 channel = "slack"
+            elif platform_team.enabled(team_repo):
+                # Managed instance with no WhatsApp or Slack: the team channel
+                return platform_team.post(team_repo, message)
             else:
                 return {
                     "success": False,
@@ -1219,6 +1249,14 @@ class ToolExecutor:
                 "success": False,
                 "error": f"Unknown channel '{channel}'. Supported values: 'whatsapp', 'slack'.",
             }
+
+    def _settings_repo(self) -> Any:
+        """The settings repository, reached through whichever messaging service is injected."""
+        for name in ("whatsapp", "slack"):
+            service = self.services.get(name)
+            if service is not None:
+                return service.settings_repo
+        return None
 
     @staticmethod
     def _whatsapp_outage_active() -> bool:

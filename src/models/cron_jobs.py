@@ -98,7 +98,7 @@ class CreateCronJobRequest(BaseModel):
     )
     delivery_channel: Optional[str] = Field(
         None,
-        description="Messaging channel to deliver the LLM response to the user: 'whatsapp' or 'slack' (there is no 'webui' channel). If omitted, the job runs silently (system execution only).",
+        description="Messaging channel to deliver the LLM response to the user: 'whatsapp', 'slack' or 'team' (the workspace team channel on managed instances; there is no 'webui' channel). If omitted, the job runs silently (system execution only). To tag one teammate in the team channel, leave this unset and add a last step with tool_name='notify_team', tool_parameters={'mention': '<email from list_team_members>'}, uses_variable=<the stores_as of the step with the result> and variable_as_param='message'; the job is rejected if that person is not on the team.",
     )
     delivery_contact_identifier: Optional[str] = Field(
         None,

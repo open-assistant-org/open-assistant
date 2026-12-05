@@ -683,6 +683,18 @@ TOOL_METADATA: Dict[str, ToolMetadata] = {
         description="Send a notification to the owner via WhatsApp or Slack",
         category="messaging",
     ),
+    "notify_team": ToolMetadata(
+        name="notify_team",
+        display_name="Notify Team",
+        description="Post a message to the workspace team channel, optionally tagging a teammate",
+        category="messaging",
+    ),
+    "list_team_members": ToolMetadata(
+        name="list_team_members",
+        display_name="List Team Members",
+        description="List the people in this workspace (managed instances)",
+        category="messaging",
+    ),
     "whatsapp_configure_webhook": ToolMetadata(
         name="whatsapp_configure_webhook",
         display_name="Configure Webhook",
@@ -1137,6 +1149,8 @@ def get_tool_service(tool_name: str) -> str:
     # WhatsApp/Slack unified tools
     if tool_name == "notify_owner":
         return "whatsapp"
+    if tool_name in ("notify_team", "list_team_members"):
+        return "team"
 
     # System tools
     system_tools = {

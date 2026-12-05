@@ -206,7 +206,9 @@ from src.models.browser import (
 from src.models.search import ReindexSearchRequest, UnifiedSearchRequest
 from src.models.whatsapp import (
     GetStatusRequest,
+    ListTeamMembersRequest,
     NotifyOwnerRequest,
+    NotifyTeamRequest,
     SendMessageRequest,
     WebhookConfigRequest,
 )
@@ -1877,12 +1879,49 @@ def define_whatsapp_tools():
                     "The 'channel' parameter selects the delivery channel ('whatsapp' or 'slack'). "
                     "If omitted, WhatsApp is used when enabled; Slack is used as a fallback when only Slack is enabled. "
                     "The phone number (WhatsApp) and default channel ID (Slack) are resolved automatically from settings. "
-                    "The tool will inform you if the chosen channel is not enabled or not fully configured."
+                    "The tool will inform you if the chosen channel is not enabled or not fully configured. "
+                    "On managed workspaces, when WhatsApp and Slack are off, the message is posted to the team channel."
                 ),
                 parameters_model=NotifyOwnerRequest,
             ),
             executor=None,
             service_name="messaging",
+        )
+    )
+
+    # Notify Team (managed workspaces)
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="notify_team",
+                description=(
+                    "Post a message to the workspace team channel, which every member of the team reads "
+                    "(managed workspaces). Use this like notify_owner when the whole team should know: "
+                    "scheduled task results, alerts, status updates. The channel is quiet: only the "
+                    "tagged person is notified (push, or email when push is off), so pass 'mention' with "
+                    "the email of the person who should see it (call list_team_members first). Without a "
+                    "mention nobody is notified. Only one person can be tagged."
+                ),
+                parameters_model=NotifyTeamRequest,
+            ),
+            executor=None,
+            service_name="team",
+        )
+    )
+
+    # Team members (managed workspaces)
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="list_team_members",
+                description=(
+                    "List the people in this workspace (name, email). Call it before mentioning "
+                    "someone with notify_owner, or when asked who is on the team."
+                ),
+                parameters_model=ListTeamMembersRequest,
+            ),
+            executor=None,
+            service_name="team",
         )
     )
 

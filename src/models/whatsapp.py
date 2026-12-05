@@ -27,6 +27,25 @@ class NotifyOwnerRequest(BaseModel):
     )
 
 
+class NotifyTeamRequest(BaseModel):
+    """Request model for posting to the workspace team channel (managed instances)."""
+
+    message: str = Field(..., description="Message text to post in the team channel")
+    mention: Optional[str] = Field(
+        default=None,
+        description=(
+            "Email of ONE teammate to tag, from list_team_members. Only a tagged person is "
+            "notified (push, or email when push is off); without it nobody is notified."
+        ),
+    )
+
+
+class ListTeamMembersRequest(BaseModel):
+    """Request model for listing the people in the workspace (managed instances)."""
+
+    pass  # No parameters needed
+
+
 class GetStatusRequest(BaseModel):
     """Request model for getting WhatsApp connection status."""
 
