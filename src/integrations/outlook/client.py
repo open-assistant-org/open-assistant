@@ -1,5 +1,6 @@
 """Outlook/Microsoft Graph API client for mail, calendar, OneDrive, and SharePoint."""
 
+import base64
 import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote
@@ -232,6 +233,154 @@ class OutlookClient:
         except requests.RequestException as e:
             logger.error(f"Failed to create draft: {e}")
             raise
+
+    # Graph's createReply/createReplyAll/createForward actions, by draft mode.
+    REPLY_ACTIONS = {
+        "reply": "createReply",
+        "reply_all": "createReplyAll",
+        "forward": "createForward",
+    }
+
+    def create_reply_draft(self, message_id: str, mode: str = "reply") -> Dict[str, Any]:
+        """
+        Create a reply, reply-all or forward draft of a message.
+
+        Outlook fills in recipients, the subject prefix, conversation threading
+        and the quoted original message; a forward also carries the original
+        attachments.
+
+        Args:
+            message_id: ID of the message being answered
+            mode: 'reply', 'reply_all' or 'forward'
+
+        Returns:
+            The created draft message
+        """
+        action = self.REPLY_ACTIONS.get(mode)
+        if not action:
+            raise ValueError(f"Unknown reply mode '{mode}'; use reply, reply_all or forward")
+        try:
+            url = f"{self.graph_url}/me/messages/{self._encode_id(message_id)}/{action}"
+            response = requests.post(url, headers=self.headers, json={})
+            response.raise_for_status()
+            draft = response.json()
+            logger.info(f"Created {mode} draft: {draft.get('id')}")
+            return draft
+        except requests.RequestException as e:
+            self._log_error(f"create {mode} draft", e)
+            raise
+
+    def update_message(self, message_id: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+        """PATCH writable properties (body, recipients, ...) of a message or draft."""
+        try:
+            url = f"{self.graph_url}/me/messages/{self._encode_id(message_id)}"
+            response = requests.patch(url, headers=self.headers, json=fields)
+            response.raise_for_status()
+            return response.json()
+        except requests.RequestException as e:
+            self._log_error("update message", e)
+            raise
+
+    # Graph accepts file attachments under 3 MB inline; larger ones need an upload session.
+    ATTACHMENT_SIMPLE_MAX_BYTES = 3 * 1024 * 1024
+    # Attachment upload sessions take at most 4 MB per request.
+    ATTACHMENT_CHUNK_BYTES = 320 * 1024 * 12
+
+    def add_attachment(
+        self,
+        message_id: str,
+        name: str,
+        content: bytes,
+        content_type: Optional[str] = None,
+        is_inline: bool = False,
+        content_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Add a file attachment to a draft message.
+
+        Files under 3 MB are posted in one request; larger files (up to
+        Outlook's 150 MB limit) are uploaded through an attachment upload session.
+
+        Args:
+            message_id: Draft message ID
+            name: Attachment file name
+            content: File bytes
+            content_type: MIME type (optional)
+            is_inline: Whether the attachment is an inline (embedded) image
+            content_id: Content-ID referenced by ``cid:`` links in an HTML body
+
+        Returns:
+            The created attachment's metadata (without its bytes)
+        """
+        encoded_msg_id = self._encode_id(message_id)
+        try:
+            if len(content) < self.ATTACHMENT_SIMPLE_MAX_BYTES:
+                payload: Dict[str, Any] = {
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": name,
+                    "contentBytes": base64.b64encode(content).decode("ascii"),
+                    "isInline": is_inline,
+                }
+                if content_type:
+                    payload["contentType"] = content_type
+                if content_id:
+                    payload["contentId"] = content_id
+                url = f"{self.graph_url}/me/messages/{encoded_msg_id}/attachments"
+                response = requests.post(url, headers=self.headers, json=payload)
+                response.raise_for_status()
+                result = response.json()
+                result.pop("contentBytes", None)
+            else:
+                result = self._upload_large_attachment(
+                    encoded_msg_id, name, content, content_type, is_inline, content_id
+                )
+            logger.info(f"Attached '{name}' ({len(content)} bytes) to draft")
+            return result
+        except requests.RequestException as e:
+            self._log_error(f"add attachment '{name}'", e)
+            raise
+
+    def _upload_large_attachment(
+        self,
+        encoded_msg_id: str,
+        name: str,
+        content: bytes,
+        content_type: Optional[str],
+        is_inline: bool,
+        content_id: Optional[str],
+    ) -> Dict[str, Any]:
+        """Attach a file of 3 MB or more through a Graph attachment upload session."""
+        item: Dict[str, Any] = {
+            "attachmentType": "file",
+            "name": name,
+            "size": len(content),
+            "isInline": is_inline,
+        }
+        if content_type:
+            item["contentType"] = content_type
+        if content_id:
+            item["contentId"] = content_id
+        response = requests.post(
+            f"{self.graph_url}/me/messages/{encoded_msg_id}/attachments/createUploadSession",
+            headers=self.headers,
+            json={"AttachmentItem": item},
+        )
+        response.raise_for_status()
+        upload_url = response.json()["uploadUrl"]
+
+        total = len(content)
+        try:
+            for start in range(0, total, self.ATTACHMENT_CHUNK_BYTES):
+                chunk = content[start : start + self.ATTACHMENT_CHUNK_BYTES]
+                end = start + len(chunk) - 1
+                self._put_chunk_with_retry(upload_url, chunk, f"bytes {start}-{end}/{total}")
+        except Exception:
+            try:
+                requests.delete(upload_url)
+            except requests.RequestException:
+                logger.warning("Failed to cancel attachment upload session after error")
+            raise
+        return {"name": name, "size": total, "contentType": content_type, "isInline": is_inline}
 
     def send_email(
         self,
@@ -821,7 +970,7 @@ class OutlookClient:
         """
         try:
             url = f"{self.graph_url}/me/messages/{self._encode_id(message_id)}/attachments"
-            params = {"$select": "id,name,contentType,size"}
+            params = {"$select": "id,name,contentType,size,isInline"}
             response = requests.get(url, headers=self.headers, params=params)
             response.raise_for_status()
 

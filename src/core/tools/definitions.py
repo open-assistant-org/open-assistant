@@ -122,6 +122,7 @@ from src.models.notion import (
 )
 from src.models.outlook import CreateEventRequest, ListEventsRequest
 from src.models.outlook import CreateDraftRequest as OutlookCreateDraftRequest
+from src.models.outlook import CreateReplyDraftRequest as OutlookCreateReplyDraftRequest
 from src.models.outlook import DeleteEventRequest as OutlookDeleteEventRequest
 from src.models.outlook import GetAttachmentRequest as OutlookGetAttachmentRequest
 from src.models.outlook import GetEmailRequest as OutlookGetEmailRequest
@@ -907,7 +908,7 @@ def define_outlook_tools():
         Tool(
             schema=create_tool_schema(
                 name="outlook_get_email",
-                description="Get full details of a specific Outlook email message by its ID. Use when the user wants to read the complete content of a particular email.",
+                description="Get full details of a specific Outlook email message by its ID. Use when the user wants to read the complete content of a particular email. When the email has attachments, the result lists them under 'attachments' (id, name, size, type) for use with outlook_get_attachment or the draft tools.",
                 parameters_model=OutlookGetEmailRequest,
             ),
             executor=None,
@@ -933,8 +934,30 @@ def define_outlook_tools():
         Tool(
             schema=create_tool_schema(
                 name="outlook_create_draft",
-                description="Create an email draft in Outlook without sending it. Use when the user wants to compose an email to review or send later.",
+                description="Create a new email draft in Outlook without sending it. Use when the user wants to compose an email to review or send later. "
+                "Supports attachments: attach local files with attachment_paths, or copy the attachments of another email or draft with "
+                "copy_attachments_from_message_id (optionally limited to copy_attachment_ids). To replicate an existing draft for other "
+                "recipients, read it with outlook_get_email, then call this tool with its subject and body and "
+                "copy_attachments_from_message_id set to its ID. To answer or forward an email, use outlook_create_reply_draft instead "
+                "so the original message is kept.",
                 parameters_model=OutlookCreateDraftRequest,
+            ),
+            executor=None,
+            service_name="outlook",
+        )
+    )
+
+    # Outlook: Create Reply / Reply-All / Forward Draft
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="outlook_create_reply_draft",
+                description="Draft a reply, reply-all or forward to an Outlook email without sending it. The original email stays quoted "
+                "below your text, in the same conversation, with recipients and the RE:/FW: subject filled in by Outlook "
+                "(a forward also keeps the original attachments). Put only your new text in body. Use this instead of "
+                "outlook_create_draft whenever the user wants to respond to or forward an email. Accepts the same attachment "
+                "options as outlook_create_draft.",
+                parameters_model=OutlookCreateReplyDraftRequest,
             ),
             executor=None,
             service_name="outlook",

@@ -99,14 +99,72 @@ class SearchEmailsRequest(BaseModel):
     )
 
 
-class CreateDraftRequest(BaseModel):
+class DraftAttachmentFields(BaseModel):
+    """Attachment options shared by the Outlook draft tools."""
+
+    attachment_paths: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Local file paths to attach (e.g. a file produced by create_pdf or create_html). "
+            "The file name of each path is used as the attachment name."
+        ),
+    )
+    copy_attachments_from_message_id: Optional[str] = Field(
+        None,
+        description=(
+            "Outlook message ID (email or existing draft) whose file attachments are copied "
+            "onto the new draft, including inline images. Use this to replicate a draft or "
+            "re-send files from another email."
+        ),
+    )
+    copy_attachment_ids: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Only copy these attachment IDs from copy_attachments_from_message_id "
+            "(IDs are listed by outlook_get_email). Omit to copy all attachments."
+        ),
+    )
+
+
+class CreateDraftRequest(DraftAttachmentFields):
     """Request model for creating an email draft."""
 
     to: List[str] = Field(..., description="Recipient email addresses")
     subject: str = Field(..., description="Email subject")
     body: str = Field(..., description="Email body")
-    body_type: str = Field("text", description="Body type: 'text' or 'html'")
+    body_type: Literal["text", "html"] = Field("text", description="Body type: 'text' or 'html'")
     cc: Optional[List[str]] = Field(None, description="CC recipients")
+    bcc: Optional[List[str]] = Field(None, description="BCC recipients")
+
+
+class CreateReplyDraftRequest(DraftAttachmentFields):
+    """Request model for drafting a reply, reply-all or forward that keeps the original email."""
+
+    message_id: str = Field(..., description="Outlook message ID of the email being answered")
+    mode: Literal["reply", "reply_all", "forward"] = Field(
+        "reply",
+        description=(
+            "'reply' answers the sender, 'reply_all' the sender and all recipients, "
+            "'forward' forwards the email (and its attachments) to the given 'to' recipients."
+        ),
+    )
+    body: str = Field(
+        "",
+        description=(
+            "Your new text. It is placed above the quoted original email, which is kept as is."
+        ),
+    )
+    body_type: Literal["text", "html"] = Field("text", description="Body type: 'text' or 'html'")
+    to: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Recipients. Required for 'forward'. For 'reply'/'reply_all' this replaces the "
+            "recipients Outlook fills in; omit to keep them."
+        ),
+    )
+    cc: Optional[List[str]] = Field(
+        None, description="Extra CC recipients, added to those Outlook fills in"
+    )
     bcc: Optional[List[str]] = Field(None, description="BCC recipients")
 
 

@@ -332,7 +332,13 @@ TOOL_METADATA: Dict[str, ToolMetadata] = {
     "outlook_create_draft": ToolMetadata(
         name="outlook_create_draft",
         display_name="Create Draft",
-        description="Create an email draft in Outlook without sending",
+        description="Create an email draft in Outlook, with attachments, without sending",
+        category="email",
+    ),
+    "outlook_create_reply_draft": ToolMetadata(
+        name="outlook_create_reply_draft",
+        display_name="Create Reply Draft",
+        description="Draft a reply, reply-all or forward that keeps the original email",
         category="email",
     ),
     "outlook_get_attachment": ToolMetadata(
