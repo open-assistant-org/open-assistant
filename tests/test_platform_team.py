@@ -1,14 +1,12 @@
-"""Team channel for managed instances: client, notify_owner/list_team_members, delivery, migration."""
+"""Team channel for managed instances: client, notify_owner/list_team_members, delivery."""
 
 import json
-import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import httpx
 import pytest
 
-from src.core.database import DatabaseManager
 from src.core.tools.executor import ToolExecutor
 from src.services import platform_team
 
@@ -121,6 +119,11 @@ class TestTools:
         assert {"notify_owner", "list_team_members"} <= names(ON)
         assert "list_team_members" not in names({"whatsapp.enabled": True})
 
+    def test_list_team_members_is_not_assigned_to_any_agent(self):
+        """Left unassigned on purpose: it is assigned to an agent as needed."""
+        migrations = Path(__file__).resolve().parents[1] / "src" / "core" / "migrations"
+        assert not any("list_team_members" in f.read_text() for f in migrations.glob("*.sql"))
+
 
 class TestScheduledDelivery:
     @pytest.mark.asyncio
@@ -132,23 +135,3 @@ class TestScheduledDelivery:
         svc._slack_service = None
         await svc._deliver_response("team", "team", "weekly report", MagicMock())
         assert json.loads(platform[0].content)["content"] == "weekly report"
-
-
-def test_migration_teaches_the_communication_agent(test_db_path):
-    db = DatabaseManager(str(test_db_path))
-    db.init_database()
-    conn = sqlite3.connect(test_db_path)
-    tools, keywords, backstory = conn.execute(
-        "SELECT tools, intent_keywords, backstory FROM agent_definitions WHERE name='communication'"
-    ).fetchone()
-    assert "list_team_members" in tools and '"teammate"' in keywords
-    assert "channel='team'" in backstory and "list_team_members" in backstory
-    # Running it again changes nothing
-    sql = Path("src/core/migrations/067_team_channel_tools.sql").read_text()
-    conn.executescript(sql)
-    assert (
-        conn.execute("SELECT tools FROM agent_definitions WHERE name='communication'")
-        .fetchone()[0]
-        .count("list_team_members")
-        == 1
-    )
