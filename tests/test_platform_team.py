@@ -74,6 +74,20 @@ class TestClient:
         result = platform_team.post(_repo(ON), "hi", "nobody@x.io")
         assert result["success"] is False and "ada@x.io" in result["error"]
 
+    def test_malformed_error_body_is_reported_not_raised(self, managed, monkeypatch):
+        transport = httpx.MockTransport(
+            lambda r: httpx.Response(
+                502, content=b"<html>", headers={"content-type": "application/json"}
+            )
+        )
+        monkeypatch.setattr(
+            platform_team.httpx,
+            "request",
+            lambda method, url, **kw: httpx.Client(transport=transport).request(method, url, **kw),
+        )
+        result = platform_team.post(_repo(ON), "hi")
+        assert result == {"success": False, "error": "Team channel returned 502"}
+
 
 class TestTools:
     @pytest.fixture

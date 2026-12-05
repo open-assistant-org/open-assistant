@@ -45,11 +45,10 @@ def _call(
         return {"success": False, "error": f"Team channel request failed: {e}"}
     if r.status_code >= 400:
         # 422 carries a message the model can act on (e.g. the valid emails)
-        detail = (
-            r.json().get("detail")
-            if r.headers.get("content-type", "").startswith("application/json")
-            else None
-        )
+        try:
+            detail = r.json().get("detail")
+        except (ValueError, AttributeError):
+            detail = None
         return {"success": False, "error": detail or f"Team channel returned {r.status_code}"}
     return {"success": True, "data": r.json()}
 
