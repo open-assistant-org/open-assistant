@@ -942,13 +942,16 @@ class ToolExecutor:
 
         # Cron job tools
         elif tool_name == "create_cron_job":
-            return self._handle_create_cron_job(arguments)
+            # The team check calls the platform: keep that off the event loop
+            problem = await self._offload(self._check_team_steps, arguments)
+            return problem or self._handle_create_cron_job(arguments)
         elif tool_name == "list_cron_jobs":
             return self._handle_list_cron_jobs(arguments)
         elif tool_name == "get_cron_job":
             return self._handle_get_cron_job(arguments)
         elif tool_name == "update_cron_job":
-            return self._handle_update_cron_job(arguments)
+            problem = await self._offload(self._check_team_steps, arguments)
+            return problem or self._handle_update_cron_job(arguments)
         elif tool_name == "delete_cron_job":
             return self._handle_delete_cron_job(arguments)
         elif tool_name == "toggle_cron_job":
@@ -978,9 +981,6 @@ class ToolExecutor:
         """Handle create_cron_job tool call."""
         if not self.cron_job_service:
             return {"error": "Cron job service not available"}
-        problem = self._check_team_steps(arguments)
-        if problem:
-            return problem
         job = self.cron_job_service.create_job(**arguments)
         return {
             "message": f"Created cron job '{job['name']}' (ID: {job['job_id']})",
@@ -1040,9 +1040,6 @@ class ToolExecutor:
         """Handle update_cron_job tool call."""
         if not self.cron_job_service:
             return {"error": "Cron job service not available"}
-        problem = self._check_team_steps(arguments)
-        if problem:
-            return problem
         job_id = arguments.pop("job_id")
         job = self.cron_job_service.update_job(job_id, arguments)
         if not job:

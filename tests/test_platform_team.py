@@ -189,31 +189,38 @@ class TestTaggingFromAJob:
                 "enabled": True,
             }
             yield ToolExecutor(
-                whatsapp_service=MagicMock(settings_repo=_repo(ON)), cron_job_service=jobs
+                whatsapp_service=MagicMock(settings_repo=_repo(ON)),
+                system_service=MagicMock(),
+                cron_job_service=jobs,
             )
         finally:
             reg_module._registry = original
 
-    def _create(self, executor, steps):
-        return executor._handle_create_cron_job(
-            {"name": "X on Tuesdays", "cron_expression": "0 9 * * 2", "steps": steps}
+    async def _create(self, executor, steps):
+        result = await executor.execute_tool(
+            "create_cron_job",
+            {"name": "X on Tuesdays", "cron_expression": "0 9 * * 2", "steps": steps},
         )
+        return result["result"]
 
-    def test_job_with_a_teammate_is_saved(self, executor, managed, platform):
-        assert self._create(executor, self.STEPS)["job_id"] == "j1"
+    @pytest.mark.asyncio
+    async def test_job_with_a_teammate_is_saved(self, executor, managed, platform):
+        assert (await self._create(executor, self.STEPS))["job_id"] == "j1"
 
-    def test_job_with_an_unknown_teammate_is_rejected_with_the_team(
+    @pytest.mark.asyncio
+    async def test_job_with_an_unknown_teammate_is_rejected_with_the_team(
         self, executor, managed, platform
     ):
         steps = [self.STEPS[0], {**self.STEPS[1], "tool_parameters": {"mention": "mike@x.io"}}]
-        result = self._create(executor, steps)
+        result = await self._create(executor, steps)
         assert "Job not saved: No teammate 'mike@x.io'" in result["error"]
         assert "ada@x.io" in result["error"]
         executor.cron_job_service.create_job.assert_not_called()
 
-    def test_job_is_rejected_when_the_team_channel_is_off(self, executor, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_job_is_rejected_when_the_team_channel_is_off(self, executor, monkeypatch):
         monkeypatch.delenv("MANAGED_API_KEY", raising=False)
-        result = self._create(executor, self.STEPS)
+        result = await self._create(executor, self.STEPS)
         assert result["error"] == f"Job not saved: {platform_team.UNAVAILABLE}"
 
     @pytest.mark.asyncio
