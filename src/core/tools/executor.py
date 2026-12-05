@@ -14,6 +14,7 @@ from src.models.nextcloud import UploadFileRequest as NextcloudUploadFileRequest
 from src.models.outlook import SharePointUploadFileRequest
 from src.models.outlook import UploadFileRequest as OutlookUploadFileRequest
 from src.utils.logger import get_logger
+from src.services import platform_team
 from src.utils.settings import settings_truthy
 
 logger = get_logger(__name__)
@@ -293,7 +294,7 @@ class ToolExecutor:
         # or Slack in the registry; it has no service instance because
         # _handle_notify_owner resolves the whatsapp/slack services itself. Let it
         # fall through to _route_tool_call instead of short-circuiting.
-        if not service and tool.service_name != "messaging":
+        if not service and tool.service_name not in ("messaging", "team"):
             error_result = {
                 "success": False,
                 "error": f"Service not available: {tool.service_name}",
@@ -743,6 +744,9 @@ class ToolExecutor:
         elif tool_name == "notify_owner":
             return await self._offload(self._handle_notify_owner, arguments)
 
+        elif tool_name == "list_team_members":
+            return await self._offload(platform_team.list_members, self._settings_repo())
+
         # Google News tools (no API key required)
         elif tool_name == "google_news_top_headlines":
             return await self._offload(service.google_news_top_headlines)
@@ -1125,6 +1129,7 @@ class ToolExecutor:
 
         whatsapp_service = self.services.get("whatsapp")
         slack_service = self.services.get("slack")
+        team_repo = self._settings_repo()
 
         auto_channel = channel is None
         if channel is None:
@@ -1142,11 +1147,16 @@ class ToolExecutor:
                 channel = "whatsapp"
             elif sl_on:
                 channel = "slack"
+            elif platform_team.enabled(team_repo):
+                channel = "team"
             else:
                 return {
                     "success": False,
                     "error": "Neither WhatsApp nor Slack is enabled. Enable one in settings.",
                 }
+
+        if channel == "team":
+            return platform_team.post(team_repo, message, arguments.get("mention"))
 
         if channel == "whatsapp":
             if not whatsapp_service:
@@ -1211,8 +1221,16 @@ class ToolExecutor:
         else:
             return {
                 "success": False,
-                "error": f"Unknown channel '{channel}'. Supported values: 'whatsapp', 'slack'.",
+                "error": f"Unknown channel '{channel}'. Supported values: 'whatsapp', 'slack', 'team'.",
             }
+
+    def _settings_repo(self) -> Any:
+        """The settings repository, reached through whichever messaging service is injected."""
+        for name in ("whatsapp", "slack"):
+            service = self.services.get(name)
+            if service is not None:
+                return service.settings_repo
+        return None
 
     @staticmethod
     def _whatsapp_outage_active() -> bool:

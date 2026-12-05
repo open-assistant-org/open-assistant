@@ -205,6 +205,7 @@ from src.models.browser import (
 from src.models.search import ReindexSearchRequest, UnifiedSearchRequest
 from src.models.whatsapp import (
     GetStatusRequest,
+    ListTeamMembersRequest,
     NotifyOwnerRequest,
     SendMessageRequest,
     WebhookConfigRequest,
@@ -1854,12 +1855,31 @@ def define_whatsapp_tools():
                     "The 'channel' parameter selects the delivery channel ('whatsapp' or 'slack'). "
                     "If omitted, WhatsApp is used when enabled; Slack is used as a fallback when only Slack is enabled. "
                     "The phone number (WhatsApp) and default channel ID (Slack) are resolved automatically from settings. "
-                    "The tool will inform you if the chosen channel is not enabled or not fully configured."
+                    "The tool will inform you if the chosen channel is not enabled or not fully configured. "
+                    "On managed workspaces channel 'team' posts to the team channel that everyone in the "
+                    "workspace reads; it is used automatically when WhatsApp and Slack are off. To make sure "
+                    "one teammate sees it, pass 'mention' with their email from list_team_members."
                 ),
                 parameters_model=NotifyOwnerRequest,
             ),
             executor=None,
             service_name="messaging",
+        )
+    )
+
+    # Team members (managed workspaces)
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="list_team_members",
+                description=(
+                    "List the people in this workspace (name, email). Call it before mentioning "
+                    "someone with notify_owner, or when asked who is on the team."
+                ),
+                parameters_model=ListTeamMembersRequest,
+            ),
+            executor=None,
+            service_name="team",
         )
     )
 

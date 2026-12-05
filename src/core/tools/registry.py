@@ -91,6 +91,7 @@ class ToolRegistry:
             "notion": "notion.enabled",
             "nextcloud": "nextcloud.enabled",
             "whatsapp": "whatsapp.enabled",
+            "team": "team.enabled",
             "brave": "brave.enabled",
             "browser": "browser.enabled",
             "google_news": "google_news.enabled",
@@ -110,7 +111,8 @@ class ToolRegistry:
             if tool.service_name == "messaging":
                 wa = settings_truthy(settings_repo.get("whatsapp.enabled"))
                 sl = settings_truthy(settings_repo.get("slack.enabled"))
-                if wa or sl:
+                tm = settings_truthy(settings_repo.get("team.enabled"))
+                if wa or sl or tm:
                     enabled_tools.append(tool.schema)
                 continue
 

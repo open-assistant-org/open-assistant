@@ -14,6 +14,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from src.core.repositories.cron_job import CronJobRepository
+from src.services import platform_team
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -590,6 +591,11 @@ class CronJobService:
                     self._slack_service.settings_repo.get("slack.default_channel") or ""
                 )
 
+        # Managed instances: the platform team channel (also explicit delivery_channel='team')
+        team_repo = getattr(self._whatsapp_service or self._slack_service, "settings_repo", None)
+        if delivery_channel and not delivery_contact and platform_team.enabled(team_repo):
+            delivery_channel = delivery_contact = "team"
+
         if delivery_channel and not delivery_contact:
             job_logger.warning(
                 f"delivery_channel='{delivery_channel}' set but no contact configured — "
@@ -693,6 +699,16 @@ class CronJobService:
                     ),
                 )
                 job_logger.info(f"Delivered response via Slack to {delivery_contact}")
+
+            elif delivery_channel == "team":
+                repo = getattr(self._whatsapp_service or self._slack_service, "settings_repo", None)
+                result = await loop.run_in_executor(
+                    None, lambda: platform_team.post(repo, response)
+                )
+                if result.get("success"):
+                    job_logger.info("Delivered response to the team channel")
+                else:
+                    job_logger.error(f"Team channel delivery failed: {result.get('error')}")
 
             else:
                 job_logger.warning(f"Unknown delivery_channel '{delivery_channel}', skipping")
