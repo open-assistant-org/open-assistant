@@ -209,20 +209,22 @@ and calls `outlook_create_draft` with `copy_attachments_from_message_id` set to 
 ### Create Reply / Forward Draft
 
 ```python
-draft = microsoft_agent.create_reply_draft(
+# Tool call arguments for outlook_create_reply_draft (OutlookService.create_reply_draft)
+draft = outlook_service.create_reply_draft(
     message_id="AAMk...",
     mode="reply",  # "reply", "reply_all" or "forward"
     body="Thanks, I'll get back to you Friday.",
     body_type="text",  # or "html"
-    to=None,  # replaces the pre-filled recipients; set it for "forward"
+    to=None,  # replaces the pre-filled recipients; required for "forward"
     cc=["extra@example.com"],  # added to the pre-filled CC
 )
 ```
 
 Outlook creates the draft in the same conversation, with the `RE:`/`FW:` subject and the
 original email quoted below. Your text is inserted above the quote instead of replacing it.
-A forward also keeps the original attachments. The same attachment options as
-`create_draft` are accepted. Exposed to the assistant as `outlook_create_reply_draft`.
+A forward also keeps the original attachments, so `copy_attachments_from_message_id` is ignored
+for forwards (it would duplicate them). The same attachment options as `create_draft` are
+otherwise accepted. Exposed to the assistant as `outlook_create_reply_draft`.
 
 ### Send Email
 

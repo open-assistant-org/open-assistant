@@ -283,7 +283,8 @@ class OutlookClient:
 
     # Graph accepts file attachments under 3 MB inline; larger ones need an upload session.
     ATTACHMENT_SIMPLE_MAX_BYTES = 3 * 1024 * 1024
-    # Attachment upload sessions take at most 4 MB per request.
+    # Attachment upload session chunks must be under 4 MB (and a multiple of 320 KiB):
+    # 12 x 320 KiB = 3.75 MiB.
     ATTACHMENT_CHUNK_BYTES = 320 * 1024 * 12
 
     def add_attachment(

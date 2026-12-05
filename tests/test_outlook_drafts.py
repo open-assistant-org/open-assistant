@@ -226,6 +226,40 @@ class TestCreateReplyDraft:
         assert fields == {"toRecipients": [{"emailAddress": {"address": "z@x.com"}}]}
         assert result["toRecipients"] == ["z@x.com"]
 
+    @pytest.mark.parametrize("to", [None, []])
+    def test_forward_without_recipients_creates_no_draft(self, service, to):
+        svc, c = service
+        with pytest.raises(ValueError, match="forward"):
+            svc.create_reply_draft(message_id="m1", mode="forward", to=to)
+        c.create_reply_draft.assert_not_called()
+
+    def test_forward_does_not_duplicate_original_attachments(self, service):
+        svc, c = service
+        c.create_reply_draft.return_value = {"id": "f1"}
+        c.update_message.side_effect = lambda _id, fields: {"id": _id, **fields}
+
+        result = svc.create_reply_draft(
+            message_id="m1",
+            mode="forward",
+            to=["z@x.com"],
+            copy_attachments_from_message_id="m1",
+            copy_attachment_ids=["a1"],
+        )
+
+        c.list_attachments.assert_not_called()
+        c.add_attachment.assert_not_called()
+        assert result["attachments_added"] == []
+        assert "ignored" in result["note"]
+
+    def test_reply_can_still_copy_extra_attachments(self, service):
+        svc, c = service
+        c.create_reply_draft.return_value = {"id": "r1"}
+        c.list_attachments.return_value = [{"id": "a1", "name": "extra.pdf"}]
+        c.get_attachment.return_value = {"contentBytes": ""}
+        result = svc.create_reply_draft(message_id="m1", copy_attachments_from_message_id="other")
+        assert result["attachments_added"] == ["extra.pdf"]
+        assert "note" not in result
+
     def test_no_update_when_nothing_to_change(self, service):
         svc, c = service
         c.create_reply_draft.return_value = {"id": "r1"}
@@ -281,6 +315,14 @@ def test_request_models_validate():
     assert req.mode == "reply" and req.body == ""
     with pytest.raises(Exception):
         CreateReplyDraftRequest.model_validate({"message_id": "m1", "mode": "bounce"})
+    for bad_to in (None, []):
+        with pytest.raises(Exception, match="forward"):
+            CreateReplyDraftRequest.model_validate(
+                {"message_id": "m1", "mode": "forward", "to": bad_to}
+            )
+    CreateReplyDraftRequest.model_validate(
+        {"message_id": "m1", "mode": "forward", "to": ["a@x.com"]}
+    )
     assert (
         CreateDraftRequest.model_validate(
             {"to": ["a@x.com"], "subject": "s", "body": "b"}

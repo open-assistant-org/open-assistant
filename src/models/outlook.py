@@ -1,7 +1,7 @@
 """Outlook API request and response models."""
 
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ReadEmailsRequest(BaseModel):
@@ -114,7 +114,9 @@ class DraftAttachmentFields(BaseModel):
         description=(
             "Outlook message ID (email or existing draft) whose file attachments are copied "
             "onto the new draft, including inline images. Use this to replicate a draft or "
-            "re-send files from another email."
+            "re-send files from another email. Do not use it with mode 'forward' (ignored: a "
+            "forward already keeps the original's attachments), and on replies only to add "
+            "files from a different email."
         ),
     )
     copy_attachment_ids: Optional[List[str]] = Field(
@@ -166,6 +168,12 @@ class CreateReplyDraftRequest(DraftAttachmentFields):
         None, description="Extra CC recipients, added to those Outlook fills in"
     )
     bcc: Optional[List[str]] = Field(None, description="BCC recipients")
+
+    @model_validator(mode="after")
+    def _forward_needs_recipients(self):
+        if self.mode == "forward" and not self.to:
+            raise ValueError("'to' is required when mode is 'forward'")
+        return self
 
 
 class UpdateEventRequest(BaseModel):

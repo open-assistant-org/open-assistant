@@ -564,6 +564,17 @@ class OutlookService(BaseService):
         Returns:
             Summary of the created draft, with the attachments added or skipped
         """
+        if mode == "forward" and not to:
+            # Graph pre-fills no recipients on a forward; fail before creating an orphan draft.
+            raise ValueError("'to' must list at least one recipient when mode is 'forward'")
+
+        # createForward already copies the original's attachments, so copying them again
+        # would put every file on the draft twice.
+        ignored_copy = mode == "forward" and bool(copy_attachments_from_message_id)
+        if ignored_copy:
+            copy_attachments_from_message_id = None
+            copy_attachment_ids = None
+
         client = self._get_client()
         draft = client.create_reply_draft(message_id=message_id, mode=mode)
 
@@ -594,6 +605,11 @@ class OutlookService(BaseService):
                 copy_attachment_ids,
             )
         )
+        if ignored_copy:
+            result["note"] = (
+                "copy_attachments_from_message_id was ignored: a forward already carries the "
+                "original email's attachments."
+            )
         return result
 
     @staticmethod

@@ -27,7 +27,7 @@ SET
         '- Create draft: USE google_create_draft or outlook_create_draft
   - Outlook draft attachments: pass attachment_paths (local files) and/or copy_attachments_from_message_id (copies the files of another email or draft)
   - To replicate an Outlook draft for other recipients: USE outlook_get_email on it, then outlook_create_draft with its subject/body and copy_attachments_from_message_id set to its ID
-- Reply to / forward an Outlook email as a draft: USE outlook_create_reply_draft (mode reply, reply_all or forward; keeps the original email quoted below your text)'
+- Reply to / forward an Outlook email as a draft: USE outlook_create_reply_draft (mode reply, reply_all or forward; keeps the original email quoted below your text; forward needs ''to'' and already keeps the original attachments, so do not copy them again)'
     ),
     updated_at = CURRENT_TIMESTAMP
 WHERE name = 'communication'
