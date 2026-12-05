@@ -34,8 +34,8 @@ class NotifyTeamRequest(BaseModel):
     mention: Optional[str] = Field(
         default=None,
         description=(
-            "Email of ONE teammate to tag, from list_team_members. They get a push "
-            "notification, or an email when push is off. Omit to post without tagging anyone."
+            "Email of ONE teammate to tag, from list_team_members. Only a tagged person is "
+            "notified (push, or email when push is off); without it nobody is notified."
         ),
     )
 

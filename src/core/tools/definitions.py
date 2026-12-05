@@ -1874,9 +1874,10 @@ def define_whatsapp_tools():
                 description=(
                     "Post a message to the workspace team channel, which every member of the team reads "
                     "(managed workspaces). Use this like notify_owner when the whole team should know: "
-                    "scheduled task results, alerts, status updates. To make sure one specific person "
-                    "sees it, pass 'mention' with their email (call list_team_members first); they get "
-                    "a push notification, or an email when push is off. Only one person can be tagged."
+                    "scheduled task results, alerts, status updates. The channel is quiet: only the "
+                    "tagged person is notified (push, or email when push is off), so pass 'mention' with "
+                    "the email of the person who should see it (call list_team_members first). Without a "
+                    "mention nobody is notified. Only one person can be tagged."
                 ),
                 parameters_model=NotifyTeamRequest,
             ),
