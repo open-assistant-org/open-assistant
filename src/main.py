@@ -203,6 +203,9 @@ async def lifespan(app: FastAPI):
             agent_registry=AgentRegistry(db_manager),
         )
         mcp_service.register_mcp_tools()
+        from src.services import platform_team
+
+        platform_team.bind(mcp_service)
         app.state.mcp_service = mcp_service
 
         # Create embedding service (shared by search and system services)
