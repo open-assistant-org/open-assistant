@@ -2,22 +2,46 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-import httpx
 import pytest
 
 from src.core.tools.executor import ToolExecutor
 from src.services import platform_team
 
-URL = "https://platform.test/api/instance-link/abc"
-ON = {"team.enabled": True, "team.api_url": URL}
+ON = {"mcp.platform.enabled": True}
 
 
 def _repo(values):
     repo = MagicMock()
     repo.get.side_effect = lambda k: values.get(k)
     return repo
+
+
+class FakeMcp:
+    """Stands in for McpService: the ``platform`` server with its two team tools."""
+
+    def __init__(self):
+        self.calls = []
+
+    def get_server(self, server_id):
+        if server_id != "platform":
+            return None
+        tools = [SimpleNamespace(name=n) for n in ("team_list_members", "team_post_message")]
+        return SimpleNamespace(discovered_tools=tools)
+
+    async def execute_tool(self, tool_name, arguments):
+        self.calls.append((tool_name, arguments))
+        if tool_name.endswith("team_list_members"):
+            members = [{"kind": "person", "name": "Ada", "email": "ada@x.io"}]
+            members.append({"kind": "assistant", "name": "Writer", "id": "assistant:3"})
+            return {"text": json.dumps({"members": members})}
+        if arguments.get("mention") == "nobody@x.io":
+            return {"text": "No teammate. Team members: ada@x.io", "isError": True}
+        return {
+            "text": json.dumps({"posted": True, "id": 5, "mentioned": arguments.get("mention")})
+        }
 
 
 @pytest.fixture
@@ -27,69 +51,67 @@ def managed(monkeypatch):
 
 @pytest.fixture
 def platform(monkeypatch):
-    """Route the client's HTTP calls to a fake platform; returns the recorded requests."""
-    seen = []
+    """Bind a fake platform server; returns the recorded (tool, arguments) calls."""
+    fake = FakeMcp()
+    monkeypatch.setattr(platform_team, "_service", fake)
+    return fake.calls
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        if request.url.path.endswith("/team/members"):
-            return httpx.Response(200, json=[{"id": 1, "name": "Ada", "email": "ada@x.io"}])
-        body = json.loads(request.content)
-        if body.get("mention") == "nobody@x.io":
-            return httpx.Response(422, json={"detail": "No teammate. Team members: ada@x.io"})
-        return httpx.Response(201, json={"id": 5, "mentioned": body.get("mention")})
 
-    transport = httpx.MockTransport(handler)
-    real = httpx.request
-    monkeypatch.setattr(
-        platform_team.httpx,
-        "request",
-        lambda method, url, **kw: httpx.Client(transport=transport).request(method, url, **kw),
-    )
-    assert real  # the patch only affects platform_team
-    return seen
+def _register_platform_tools(registry):
+    from src.core.tools.registry import Tool, ToolSchema
+
+    for name in ("team_post_message", "team_list_members"):
+        schema = ToolSchema(name=f"mcp_platform_{name}", description="", parameters={})
+        registry.register(Tool(schema=schema, service_name="mcp_platform"))
 
 
 class TestClient:
-    def test_disabled_without_managed_key_or_settings(self, monkeypatch):
+    def test_disabled_without_managed_key_or_server(self, monkeypatch, platform):
         monkeypatch.delenv("MANAGED_API_KEY", raising=False)
         assert not platform_team.enabled(_repo(ON))
         monkeypatch.setenv("MANAGED_API_KEY", "k")
         assert not platform_team.enabled(_repo({}))
         assert platform_team.post(_repo({}), "hi")["error"] == platform_team.UNAVAILABLE
+        monkeypatch.setattr(platform_team, "_service", None)
+        assert not platform_team.enabled(_repo(ON))
 
-    def test_list_and_post_send_the_key(self, managed, platform):
-        assert platform_team.list_members(_repo(ON))["members"][0]["email"] == "ada@x.io"
+    def test_list_and_post_call_the_servers_tools(self, managed, platform):
+        members = platform_team.list_members(_repo(ON))["members"]
+        assert [m["email"] for m in members] == ["ada@x.io"]  # people only
         result = platform_team.post(_repo(ON), "done", "ada@x.io")
         assert result == {
             "success": True,
             "channel": "team",
             "message": "Posted to #team (mentioned ada@x.io).",
         }
-        assert all(r.headers["X-Managed-Key"] == "k" for r in platform)
+        assert platform[-1] == (
+            "mcp_platform_team_post_message",
+            {"message": "done", "mention": "ada@x.io"},
+        )
 
-    def test_unknown_mention_returns_platform_hint(self, managed, platform):
+    def test_unknown_mention_returns_the_servers_hint(self, managed, platform):
         result = platform_team.post(_repo(ON), "hi", "nobody@x.io")
         assert result["success"] is False and "ada@x.io" in result["error"]
 
-    def test_malformed_error_body_is_reported_not_raised(self, managed, monkeypatch):
-        transport = httpx.MockTransport(
-            lambda r: httpx.Response(
-                502, content=b"<html>", headers={"content-type": "application/json"}
-            )
-        )
-        monkeypatch.setattr(
-            platform_team.httpx,
-            "request",
-            lambda method, url, **kw: httpx.Client(transport=transport).request(method, url, **kw),
-        )
+    def test_a_failing_server_is_reported_not_raised(self, managed, monkeypatch, platform):
+        async def boom(tool_name, arguments):
+            raise RuntimeError("connection refused")
+
+        monkeypatch.setattr(platform_team._service, "execute_tool", boom)
         result = platform_team.post(_repo(ON), "hi")
-        assert result == {"success": False, "error": "Team channel returned 502"}
+        assert result == {
+            "success": False,
+            "error": "Team channel request failed: connection refused",
+        }
+
+    @pytest.mark.asyncio
+    async def test_works_from_inside_a_running_loop(self, managed, platform):
+        assert platform_team.post(_repo(ON), "hi")["success"] is True
 
 
 class TestTools:
     @pytest.fixture
-    def executor(self):
+    def executor(self, platform):
         import src.core.tools.definitions as definitions
         import src.core.tools.registry as reg_module
 
@@ -97,7 +119,11 @@ class TestTools:
         reg_module._registry = reg_module.ToolRegistry()
         try:
             definitions.initialize_all_tools()
-            yield ToolExecutor(whatsapp_service=MagicMock(settings_repo=_repo(ON)))
+            _register_platform_tools(reg_module._registry)
+            yield ToolExecutor(
+                whatsapp_service=MagicMock(settings_repo=_repo(ON)),
+                mcp_service=platform_team._service,
+            )
         finally:
             reg_module._registry = original
 
@@ -108,34 +134,27 @@ class TestTools:
         assert result == {"success": True, "channel": "team", "message": "Posted to #team."}
 
     @pytest.mark.asyncio
-    async def test_notify_team_tags_one_teammate(self, executor, managed, platform):
+    async def test_the_old_notify_team_name_still_posts(self, executor, managed, platform):
         result = await executor.execute_tool(
             "notify_team", {"message": "Invoice overdue", "mention": "ada@x.io"}
         )
         assert result["success"] is True
-        assert result["result"]["message"] == "Posted to #team (mentioned ada@x.io)."
-        assert json.loads(platform[0].content) == {
-            "content": "Invoice overdue",
-            "mention": "ada@x.io",
-        }
+        assert platform[0] == (
+            "mcp_platform_team_post_message",
+            {"message": "Invoice overdue", "mention": "ada@x.io"},
+        )
 
-    @pytest.mark.asyncio
-    async def test_notify_team_without_platform_fails_clearly(self, executor, monkeypatch):
-        monkeypatch.delenv("MANAGED_API_KEY", raising=False)
-        result = await executor.execute_tool("notify_team", {"message": "hi"})
-        assert result["result"]["error"] == platform_team.UNAVAILABLE
+    def test_the_team_tools_come_from_the_server_not_built_in(self, executor, managed):
+        names = {t.name for t in executor.registry.list_tools(_repo(ON), enabled_only=True)}
+        assert {"mcp_platform_team_post_message", "mcp_platform_team_list_members"} <= names
+        assert not {"notify_team", "list_team_members"} & names
+        off = {t.name for t in executor.registry.list_tools(_repo({}), enabled_only=True)}
+        assert not {n for n in off if n.startswith("mcp_platform_")}
 
-    def test_gating(self, executor, managed):
-        def names(values):
-            return {t.name for t in executor.registry.list_tools(_repo(values), enabled_only=True)}
-
-        assert {"notify_owner", "notify_team", "list_team_members"} <= names(ON)
-        assert not {"notify_team", "list_team_members"} & names({"whatsapp.enabled": True})
-
-    def test_team_tools_hidden_without_managed_key(self, executor, monkeypatch):
+    def test_notify_owner_needs_the_team_channel_to_be_on(self, executor, monkeypatch):
         monkeypatch.delenv("MANAGED_API_KEY", raising=False)
         names = {t.name for t in executor.registry.list_tools(_repo(ON), enabled_only=True)}
-        assert not {"notify_owner", "notify_team", "list_team_members"} & names
+        assert "notify_owner" not in names
 
     def test_team_tools_are_not_assigned_to_any_agent(self):
         """Left unassigned on purpose: they are assigned to an agent as needed."""
@@ -153,7 +172,7 @@ class TestScheduledDelivery:
         svc._whatsapp_service = MagicMock(settings_repo=_repo(ON))
         svc._slack_service = None
         await svc._deliver_response("team", "team", "weekly report", MagicMock())
-        assert json.loads(platform[0].content)["content"] == "weekly report"
+        assert platform[0][1]["message"] == "weekly report"
 
 
 class TestTaggingFromAJob:
@@ -164,7 +183,7 @@ class TestTaggingFromAJob:
         {
             "order": 2,
             "description": "Tag Ada in the team channel",
-            "tool_name": "notify_team",
+            "tool_name": "mcp_platform_team_post_message",
             "tool_parameters": {"mention": "ada@x.io"},
             "uses_variable": "report",
             "variable_as_param": "message",
@@ -172,7 +191,7 @@ class TestTaggingFromAJob:
     ]
 
     @pytest.fixture
-    def executor(self):
+    def executor(self, platform):
         import src.core.tools.definitions as definitions
         import src.core.tools.registry as reg_module
 
@@ -180,6 +199,7 @@ class TestTaggingFromAJob:
         reg_module._registry = reg_module.ToolRegistry()
         try:
             definitions.initialize_all_tools()
+            _register_platform_tools(reg_module._registry)
             jobs = MagicMock()
             jobs.create_job.side_effect = lambda **kw: {
                 "name": kw["name"],
@@ -192,6 +212,7 @@ class TestTaggingFromAJob:
                 whatsapp_service=MagicMock(settings_repo=_repo(ON)),
                 system_service=MagicMock(),
                 cron_job_service=jobs,
+                mcp_service=platform_team._service,
             )
         finally:
             reg_module._registry = original
@@ -245,5 +266,4 @@ class TestTaggingFromAJob:
         job = {"job_id": "j1", "name": "X on Tuesdays", "steps": self.STEPS}
         out = await svc._run_recipe_job(job, MagicMock())
         assert [r["status"] for r in out["results"]] == ["success", "success"], out
-        posted = json.loads(platform[-1].content)
-        assert posted == {"content": "X is done: 3 invoices", "mention": "ada@x.io"}
+        assert platform[-1][1] == {"message": "X is done: 3 invoices", "mention": "ada@x.io"}

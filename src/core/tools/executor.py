@@ -45,6 +45,13 @@ except ImportError:
     GoogleAdsAuthRequired = None
 
 
+# Old name -> the platform server's tool, same arguments
+LEGACY_TOOL_ALIASES = {
+    "notify_team": "mcp_platform_team_post_message",
+    "list_team_members": "mcp_platform_team_list_members",
+}
+
+
 class ToolExecutor:
     """Executes tool calls from LLM."""
 
@@ -181,6 +188,10 @@ class ToolExecutor:
 
         # Track execution start time
         start_time = time.time()
+
+        # Jobs saved before the team tools moved to the platform server still name them
+        if tool_name in LEGACY_TOOL_ALIASES and self.registry.get(tool_name) is None:
+            tool_name = LEGACY_TOOL_ALIASES[tool_name]
 
         tool = self.registry.get(tool_name)
         if not tool:
@@ -750,17 +761,6 @@ class ToolExecutor:
         elif tool_name == "notify_owner":
             return await self._offload(self._handle_notify_owner, arguments)
 
-        elif tool_name == "notify_team":
-            return await self._offload(
-                platform_team.post,
-                self._settings_repo(),
-                arguments.get("message", ""),
-                arguments.get("mention"),
-            )
-
-        elif tool_name == "list_team_members":
-            return await self._offload(platform_team.list_members, self._settings_repo())
-
         # Google News tools (no API key required)
         elif tool_name == "google_news_top_headlines":
             return await self._offload(service.google_news_top_headlines)
@@ -1000,7 +1000,7 @@ class ToolExecutor:
     def _check_team_steps(self, arguments: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """A job that pins notify_team must be able to post, and its mention must be a teammate."""
         for step in [arguments, *(arguments.get("steps") or [])]:
-            if step.get("tool_name") != "notify_team":
+            if step.get("tool_name") not in ("notify_team", "mcp_platform_team_post_message"):
                 continue
             mention = (step.get("tool_parameters") or {}).get("mention")
             problem = platform_team.check_mention(self._settings_repo(), mention)

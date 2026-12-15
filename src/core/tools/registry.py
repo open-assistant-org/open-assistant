@@ -115,12 +115,6 @@ class ToolRegistry:
                     enabled_tools.append(tool.schema)
                 continue
 
-            # Team channel tools: managed instances only (managed key + platform settings)
-            if tool.service_name == "team":
-                if platform_team.enabled(settings_repo):
-                    enabled_tools.append(tool.schema)
-                continue
-
             # Plugin tools: check plugin.{id}.enabled
             if tool.service_name.startswith("plugin_"):
                 plugin_id = tool.service_name[len("plugin_") :]
