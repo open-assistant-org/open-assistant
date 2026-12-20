@@ -722,11 +722,25 @@ class McpService(BaseService):
             result = await session.list_tools()
             tools: List[McpDiscoveredTool] = []
             for t in getattr(result, "tools", []) or []:
+                raw_schema = getattr(t, "input_schema", None)
+                if raw_schema is None:
+                    # mcp < 2.0 named the Tool field ``inputSchema``.
+                    raw_schema = getattr(t, "inputSchema", None)
+                if raw_schema is None:
+                    logger.warning(
+                        "MCP server '%s': tool '%s' exposes no input schema "
+                        "(neither input_schema nor inputSchema); registering it "
+                        "without parameters. The installed 'mcp' SDK likely does "
+                        "not match the server's protocol version.",
+                        cfg.id,
+                        t.name,
+                    )
+                    raw_schema = {}
                 tools.append(
                     McpDiscoveredTool(
                         name=t.name,
                         description=getattr(t, "description", "") or "",
-                        input_schema=getattr(t, "inputSchema", {}) or {},
+                        input_schema=raw_schema,
                     )
                 )
             return tools
