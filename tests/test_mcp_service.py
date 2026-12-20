@@ -1,6 +1,8 @@
 """Tests for the MCP server integration (McpService)."""
 
+import logging
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -241,6 +243,68 @@ async def test_execute_tool_disabled_raises(tmp_path):
     svc._configs[cfg.id] = cfg
     with pytest.raises(ValueError, match="disabled"):
         await svc.execute_tool("mcp_cf_gateway_do_thing", {})
+
+
+# ---------------------------------------------------------------------------
+# _discover — input schema field name across mcp SDK versions
+# ---------------------------------------------------------------------------
+
+
+async def _discover_with_tools(svc: McpService, cfg: McpServerConfig, tool_objs):
+    async def _fake_run(config, fn):
+        class _Session:
+            async def list_tools(self):
+                return SimpleNamespace(tools=tool_objs)
+
+        return await fn(_Session())
+
+    with patch.object(svc, "_run_with_session", side_effect=_fake_run):
+        return await svc._discover(cfg)
+
+
+@pytest.mark.asyncio
+async def test_discover_reads_input_schema_field_on_mcp_2x(tmp_path):
+    """mcp>=2.0 renamed Tool.inputSchema to input_schema; schemas must survive."""
+    svc = _make_service(tmp_path)
+    cfg = _http_config()
+    tool = SimpleNamespace(
+        name="search",
+        description="d",
+        input_schema={
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    )
+    tools = await _discover_with_tools(svc, cfg, [tool])
+    assert tools[0].input_schema["required"] == ["query"]
+    assert tools[0].input_schema["properties"] == {"query": {"type": "string"}}
+
+
+@pytest.mark.asyncio
+async def test_discover_reads_legacy_input_schema_field(tmp_path):
+    """mcp<2.0 Tool objects carry the schema as ``inputSchema``."""
+    svc = _make_service(tmp_path)
+    cfg = _http_config()
+    tool = SimpleNamespace(
+        name="search",
+        description="d",
+        inputSchema={"type": "object", "properties": {"query": {"type": "string"}}},
+    )
+    tools = await _discover_with_tools(svc, cfg, [tool])
+    assert tools[0].input_schema["properties"] == {"query": {"type": "string"}}
+
+
+@pytest.mark.asyncio
+async def test_discover_warns_when_schema_attribute_missing(tmp_path, caplog):
+    """Neither field present means an SDK/server mismatch: warn instead of silently dropping."""
+    svc = _make_service(tmp_path)
+    cfg = _http_config()
+    tool = SimpleNamespace(name="mystery", description="d")
+    with caplog.at_level(logging.WARNING, logger="src.services.mcp_service"):
+        tools = await _discover_with_tools(svc, cfg, [tool])
+    assert tools[0].input_schema == {}
+    assert any("no input schema" in r.message for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------
