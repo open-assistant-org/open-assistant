@@ -61,7 +61,9 @@ def test_get_artifact_unknown_id(svc):
 def test_coordinator_has_get_artifact_after_migrations(clean_temp_db):
     conn = clean_temp_db.get_connection()
     try:
-        row = conn.execute("SELECT tools FROM agent_definitions WHERE name='coordinator'").fetchone()
+        row = conn.execute(
+            "SELECT tools FROM agent_definitions WHERE name='coordinator'"
+        ).fetchone()
     finally:
         conn.close()
     if row is not None:  # coordinator is seeded by migrations/defaults
