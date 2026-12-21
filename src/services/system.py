@@ -483,6 +483,66 @@ class SystemService:
 
         return result
 
+    def get_artifact(self, artifact_id: str, max_chars: int = 50000) -> Dict[str, Any]:
+        """Read a stored artifact's metadata and (for text files) its content.
+
+        Args:
+            artifact_id: ID from store_artifact / search_artifacts.
+            max_chars: Maximum characters of text content to return.
+
+        Returns:
+            Dict with metadata, ``filepath``, and ``content`` for text files
+            (``content`` is None for binary files).
+        """
+        if not self._db_manager:
+            return {"success": False, "error": "Database is not available."}
+
+        from src.core.repositories.artifact import ArtifactRepository
+        from src.services import artifacts as artifact_store
+
+        try:
+            art = ArtifactRepository(self._db_manager).get_by_id(artifact_id)
+        except Exception as e:
+            logger.error(f"Error fetching artifact {artifact_id}: {e}", exc_info=True)
+            return {"success": False, "error": str(e)}
+        if not art:
+            return {"success": False, "error": f"Artifact not found: {artifact_id}"}
+
+        path = artifact_store.resolve_artifact_path(art)
+        if not path.is_file():
+            return {"success": False, "error": "Artifact file is missing from storage."}
+
+        is_public = bool(art["is_public"])
+        result: Dict[str, Any] = {
+            "success": True,
+            "artifact_id": art["artifact_id"],
+            "title": art.get("title"),
+            "filename": art["filename"],
+            "mime_type": art.get("mime_type"),
+            "size": art.get("size"),
+            "is_public": is_public,
+            "has_secret": bool(art.get("secret_hash")),
+            "created_at": art.get("created_at"),
+            "filepath": str(path),
+            "link": artifact_store.permanent_link(art["artifact_id"]) if is_public else None,
+            "management_url": artifact_store.management_url(),
+            "content": None,
+            "truncated": False,
+        }
+
+        raw = path.read_bytes()[: max_chars * 4 + 4]  # bound memory; UTF-8 is <=4 bytes/char
+        if b"\x00" in raw[:8192]:
+            result["message"] = "Binary file: content not returned. Use 'filepath' with a tool."
+            return result
+
+        text = raw.decode("utf-8", errors="replace")
+        full_size = path.stat().st_size
+        if len(text) > max_chars or full_size > len(raw):
+            text = text[:max_chars]
+            result["truncated"] = True
+        result["content"] = text
+        return result
+
     def search_artifacts(self, query: str, limit: int = 20) -> Dict[str, Any]:
         """Search stored artifacts by filename or title using a regex pattern.
 

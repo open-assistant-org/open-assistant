@@ -143,6 +143,10 @@ async def test_artifact_and_notification_tools_run_off_the_event_loop():
             seen["search"] = threading.current_thread() is not threading.main_thread()
             return {}
 
+        def get_artifact(self, **kwargs):
+            seen["get"] = threading.current_thread() is not threading.main_thread()
+            return {}
+
         def store_artifact(self, **kwargs):
             seen["store"] = threading.current_thread() is not threading.main_thread()
             return {}
@@ -155,6 +159,6 @@ async def test_artifact_and_notification_tools_run_off_the_event_loop():
         return {}
 
     executor._handle_notify_owner = notify
-    for tool in ("search_artifacts", "store_artifact", "notify_owner"):
+    for tool in ("search_artifacts", "get_artifact", "store_artifact", "notify_owner"):
         await executor._route_tool_call(tool, None, {})
-    assert seen == {"search": True, "store": True, "notify": True}
+    assert seen == {"search": True, "get": True, "store": True, "notify": True}

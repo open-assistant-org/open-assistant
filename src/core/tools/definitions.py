@@ -32,6 +32,7 @@ from src.models.document import (
     CreateDocxRequest,
     CreateHtmlRequest,
     CreatePdfRequest,
+    GetArtifactRequest,
     SearchArtifactsRequest,
     StoreArtifactRequest,
 )
@@ -2532,6 +2533,26 @@ def define_document_tools():
                 "to open the Artifacts tab. The match is case-insensitive and applied to both "
                 "the filename and the optional title.",
                 parameters_model=SearchArtifactsRequest,
+            ),
+            executor=None,
+            service_name="system",
+            requires_auth=False,
+        )
+    )
+
+    # Document: Get Artifact
+    registry.register(
+        Tool(
+            schema=create_tool_schema(
+                name="get_artifact",
+                description="Read a stored artifact by artifact_id (from search_artifacts or "
+                "store_artifact). Returns its metadata and, for text-based files (HTML, "
+                "Markdown, CSV, JSON, code, plain text), the content itself, plus the on-disk "
+                "'filepath' so it can be passed to python_execute, create_html "
+                "(context_path), or store_artifact. Binary files (PDF, DOCX, images) return "
+                "metadata and filepath only. Use this to review, quote, summarise, or edit a "
+                "previously generated artifact.",
+                parameters_model=GetArtifactRequest,
             ),
             executor=None,
             service_name="system",

@@ -108,6 +108,22 @@ class SearchArtifactsRequest(BaseModel):
     )
 
 
+class GetArtifactRequest(BaseModel):
+    """Request model for reading a stored artifact's content."""
+
+    artifact_id: str = Field(
+        ...,
+        description="The artifact_id returned by store_artifact or search_artifacts.",
+    )
+    max_chars: int = Field(
+        50000,
+        ge=1,
+        le=300000,
+        description="Maximum characters of text content to return (default 50000). "
+        "Longer files are truncated and flagged with 'truncated': true.",
+    )
+
+
 class StoreArtifactRequest(BaseModel):
     """Request model for persisting a generated file into the artifact store."""
 
