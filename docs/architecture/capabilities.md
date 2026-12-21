@@ -113,8 +113,9 @@ GET /artifact/{id}[?token=...]
 |------|---------|
 | `store_artifact` | Persist a file (`source_path`) into the artifact store; returns artifact ID and link |
 | `search_artifacts` | Find previously stored artifacts by filename/title using a case-insensitive regex |
+| `get_artifact` | Read a stored artifact by ID: metadata, on-disk `filepath`, and text content (truncated at `max_chars`; binary files return metadata only) |
 
-Both are system tools assigned to the coordinator by default (always available, no integration toggle needed). Visibility, passphrase, and deletion are managed by the user via the Artifacts tab.
+All three are system tools assigned to the coordinator by default (always available, no integration toggle needed). Visibility, passphrase, and deletion are managed by the user via the Artifacts tab.
 
 ### Future Task Scheduling
 

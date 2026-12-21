@@ -880,6 +880,9 @@ class ToolExecutor:
         elif tool_name == "search_artifacts":
             return await self._offload(self.services["system"].search_artifacts, **arguments)
 
+        elif tool_name == "get_artifact":
+            return await self._offload(self.services["system"].get_artifact, **arguments)
+
         elif tool_name == "store_artifact":
             return await self._offload(self.services["system"].store_artifact, **arguments)
 

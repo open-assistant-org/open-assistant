@@ -752,6 +752,12 @@ TOOL_METADATA: Dict[str, ToolMetadata] = {
         "plain-text pattern",
         category="documents",
     ),
+    "get_artifact": ToolMetadata(
+        name="get_artifact",
+        display_name="Get Artifact",
+        description="Read a stored artifact's metadata and text content by artifact_id",
+        category="documents",
+    ),
     "store_artifact": ToolMetadata(
         name="store_artifact",
         display_name="Store Artifact",
@@ -1162,6 +1168,7 @@ def get_tool_service(tool_name: str) -> str:
         "create_pdf",
         "create_html",
         "search_artifacts",
+        "get_artifact",
         "store_artifact",
         "calculate",
         "python_execute",
