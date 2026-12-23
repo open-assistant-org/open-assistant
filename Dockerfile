@@ -68,6 +68,8 @@ RUN printf '%s\n' \
     echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends nodejs && \
+    npm install -g npm@11.21.3 && \
+    npm cache clean --force && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
