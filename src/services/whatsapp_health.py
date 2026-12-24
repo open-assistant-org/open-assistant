@@ -57,6 +57,15 @@ RESTART_RETRY_INTERVAL_SECONDS = 30 * 60
 SUPERVISOR_SOCKET = os.getenv("SUPERVISOR_SOCKET", "/tmp/supervisor.sock")
 SUPERVISOR_PROGRAM = "whatsapp-bridge"
 
+# Set to false/0/no/off to not run the WhatsApp bridge at all (like managed
+# instances do). This must match the guard in supervisord.conf.
+BRIDGE_ENABLED_ENV = "WHATSAPP_BRIDGE_ENABLED"
+
+
+def env_disables_bridge() -> bool:
+    val = os.getenv(BRIDGE_ENABLED_ENV, "").strip().lower()
+    return val in ("false", "0", "no", "off")
+
 
 class BridgeStatus(str, Enum):
     HEALTHY = "healthy"
@@ -170,6 +179,8 @@ class WhatsAppHealthMonitor:
     def _is_enabled(self) -> bool:
         if os.getenv("MANAGED_API_KEY"):
             return False  # bridge is not run in managed mode
+        if env_disables_bridge():
+            return False  # the bridge process is not run
         return settings_truthy(self.settings_repo.get("whatsapp.enabled"))
 
     def check_once(self) -> Probe:

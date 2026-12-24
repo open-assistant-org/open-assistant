@@ -101,6 +101,9 @@ docker run -d \
   -e ENVIRONMENT=production \
   -e WHATSAPP_BRIDGE_PORT=3001 \
   -e WHATSAPP_SESSION_DIR=/app/data/whatsapp_session \
+  # Optional: don't run the WhatsApp bridge at all (saves memory/CPU when you
+  # don't use WhatsApp; values: false, 0, no, off)
+  #-e WHATSAPP_BRIDGE_ENABLED=false \
   -e TMP_DIR=/app/tmp \
   ghcr.io/open-assistant-org/open-assistant:<tag>
 ```
