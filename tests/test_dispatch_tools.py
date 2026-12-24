@@ -99,6 +99,20 @@ def test_resolve_requested_tools_maps_owners():
     assert {s.name for s in skills} == {"coordinator", "research"}
 
 
+def test_resolve_requested_tools_collects_all_owners():
+    """Several enabled skills can list the same tool — all contribute context."""
+    handler = _make_handler(
+        [
+            _coordinator(),
+            _skill("compute", ["python_execute"], "COMPUTE_CONTEXT_PROMPT"),
+        ]
+    )
+    skills, available, unavailable = handler._resolve_requested_tools(["python_execute"])
+    assert available == ["python_execute"]
+    assert unavailable == []
+    assert {s.name for s in skills} == {"coordinator", "compute"}
+
+
 def test_resolve_requested_tools_drops_unknown():
     handler = _make_handler([_coordinator()])
     skills, available, unavailable = handler._resolve_requested_tools(
@@ -140,6 +154,24 @@ def test_worker_prompt_without_unavailable_tools_has_no_note():
         goal="g", skills=[], available_tools=["python_execute"], unavailable_tools=[]
     )
     assert "not available" not in prompt
+
+
+def test_scheduled_ask_user_notes_skipped_for_focused_worker():
+    """automations.ask_user on: focused workers get no ask_user tool and no
+    scheduling notes — their prompt already forbids asking questions."""
+    cron = {"type": "function", "function": {"name": "create_cron_job", "parameters": {}}}
+    handler = _make_handler([_coordinator()])
+    handler._cfg_bool = MagicMock(return_value=True)
+
+    tools, prompt = handler._scheduled_questions(
+        "subtask", [cron], "WORKER_PROMPT", focused_worker=True
+    )
+    assert prompt == "WORKER_PROMPT"
+    assert not any(t["function"]["name"] == "ask_user" for t in tools)
+
+    # Without the flag the existing behaviour is unchanged.
+    _, prompt_with_note = handler._scheduled_questions("subtask", [cron], "WORKER_PROMPT")
+    assert "Scheduled tasks that need the user's input" in prompt_with_note
 
 
 # ---------------------------------------------------------------------------

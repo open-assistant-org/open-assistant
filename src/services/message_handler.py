@@ -616,7 +616,9 @@ class MessageHandler:
                 f"skills={len(selected_skills)}, pinned={pinned_skill})"
             )
 
-        tools, system_prompt = self._scheduled_questions(channel, tools, system_prompt)
+        tools, system_prompt = self._scheduled_questions(
+            channel, tools, system_prompt, focused_worker
+        )
         # Plan/dispatch/ask_user/recall injection above must not widen a restricted run.
         tools = self._restrict_tools(tools, allowed_tools)
 
@@ -1156,11 +1158,19 @@ class MessageHandler:
         return tools
 
     def _scheduled_questions(
-        self, channel: str, tools: List[Dict[str, Any]], system_prompt: str
+        self,
+        channel: str,
+        tools: List[Dict[str, Any]],
+        system_prompt: str,
+        focused_worker: bool = False,
     ) -> tuple[List[Dict[str, Any]], str]:
         """With ``automations.ask_user`` on: scheduled runs get ask_user, and chats
         that can create or change scheduled tasks learn how those runs ask."""
         if not self._cfg_bool("automations.ask_user", False):
+            return tools, system_prompt
+        if focused_worker:
+            # Focused workers never ask the user questions (their prompt says
+            # so); the scheduling notes would contradict that instruction.
             return tools, system_prompt
         if channel == "system":
             return self._with_ask_user(tools), system_prompt + SCHEDULED_ASK_USER_NOTE
@@ -1193,10 +1203,10 @@ class MessageHandler:
 
         Returns ``(owning_skills, available, unavailable)``. A tool is
         available when it exists in the registry *and* is enabled in settings
-        (the same filter applied to every tool list). Its owning skill(s)
-        contribute their context prompts to the worker prompt, so instructions
-        an admin configured for an agent follow that agent's tools into the
-        sub-task.
+        (the same filter applied to every tool list). Every enabled skill
+        that lists a requested tool contributes its context prompt to the
+        worker prompt, so instructions an admin configured for an agent
+        follow that agent's tools into the sub-task.
         """
         settings_repo = self.settings_service.settings_repo
         enabled_names = {
@@ -1207,12 +1217,10 @@ class MessageHandler:
         unavailable = [t for t in requested_tools if t not in enabled_names]
 
         owning: Dict[str, Skill] = {}
-        for tool_name in available:
-            owner_name = self._find_skill_for_tool(tool_name)
-            if owner_name and owner_name not in owning:
-                skill = self.skill_repo.get_skill_by_name(owner_name)
-                if skill:
-                    owning[owner_name] = skill
+        wanted = set(available)
+        for skill in self.skill_repo.get_enabled_skills():
+            if skill.tools and wanted.intersection(skill.tools) and skill.name not in owning:
+                owning[skill.name] = skill
         return list(owning.values()), available, unavailable
 
     def _tools_for_requested(self, available_requested: List[str]) -> List[Dict[str, Any]]:
