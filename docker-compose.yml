@@ -23,6 +23,9 @@ services:
       # WhatsApp bridge configuration
       - WHATSAPP_BRIDGE_PORT=3001
       - WHATSAPP_SESSION_DIR=/app/data/whatsapp_session
+      # Set to false/0/no/off to not run the WhatsApp bridge at all
+      # (saves the Node.js + Chromium memory and CPU when you don't use WhatsApp)
+      # - WHATSAPP_BRIDGE_ENABLED=false
       # Temporary files directory
       - TMP_DIR=/app/tmp
     restart: unless-stopped

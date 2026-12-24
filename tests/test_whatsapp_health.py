@@ -217,6 +217,34 @@ def test_disabled_in_managed_mode(monkeypatch):
     assert not _monitor(_Bridge(HEALTHY))._is_enabled()
 
 
+# --------------------------------------------------- WHATSAPP_BRIDGE_ENABLED
+
+
+@pytest.mark.parametrize("value", ["false", "0", "no", "off", "False", "OFF"])
+def test_disabled_by_env(monkeypatch, value):
+    monkeypatch.delenv("MANAGED_API_KEY", raising=False)
+    monkeypatch.setenv("WHATSAPP_BRIDGE_ENABLED", value)
+    assert whatsapp_health.env_disables_bridge()
+    assert not _monitor(_Bridge(HEALTHY))._is_enabled()
+
+
+@pytest.mark.parametrize("value", [None, "true", "1", "yes", "anything"])
+def test_env_keeps_bridge_running(monkeypatch, value):
+    monkeypatch.delenv("MANAGED_API_KEY", raising=False)
+    if value is None:
+        monkeypatch.delenv("WHATSAPP_BRIDGE_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("WHATSAPP_BRIDGE_ENABLED", value)
+    assert not whatsapp_health.env_disables_bridge()
+    assert _monitor(_Bridge(HEALTHY))._is_enabled()
+
+
+def test_env_disable_beats_enabled_setting(monkeypatch):
+    monkeypatch.delenv("MANAGED_API_KEY", raising=False)
+    monkeypatch.setenv("WHATSAPP_BRIDGE_ENABLED", "false")
+    assert not _monitor(_Bridge(HEALTHY))._is_enabled()
+
+
 # --------------------------------------------------- send-failure reporting
 
 
