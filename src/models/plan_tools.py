@@ -117,6 +117,18 @@ class DispatchTaskRequest(BaseModel):
             "Omit to let the sub-task perform its own automatic skill selection."
         ),
     )
+    tools: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Minimal list of tool names this sub-task needs. When provided, the "
+            "sub-task runs as a focused worker: it gets exactly these tools (plus "
+            "batch_tool/loop_tool) and a compact task prompt — no agent personas. "
+            "You may name ANY enabled tool in this assistant's registry, including "
+            "tools you don't have yourself (e.g. 'python_execute' for a compute step, "
+            "'create_html' for a report). Prefer this over omitting tools whenever "
+            "the work is mechanical execution rather than open-ended research."
+        ),
+    )
 
 
 class GetTaskResultRequest(BaseModel):
