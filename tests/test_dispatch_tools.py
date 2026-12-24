@@ -174,6 +174,40 @@ def test_scheduled_ask_user_notes_skipped_for_focused_worker():
     assert "Scheduled tasks that need the user's input" in prompt_with_note
 
 
+def test_get_llm_client_prefers_worker_model_for_subtasks():
+    """Subtask channel -> client built on llm.worker_model; chat channel and
+    an unset worker_model keep the main model."""
+    handler = _make_handler([])
+
+    def cfg(key, default=None):
+        values = {
+            "llm.provider": "openrouter",
+            "llm.api_key": "k",
+            "llm.model": "anthropic/claude-sonnet-4.6",
+            "llm.base_url": "https://openrouter.ai/api/v1",
+            "llm.temperature": 0.7,
+            "llm.max_tokens": 4096,
+            "llm.paused": False,
+            "llm.media_model": "",
+            "llm.worker_model": "openai/gpt-4.1-mini",
+            "llm.writer_model": "",
+        }
+        return values.get(key, default)
+
+    handler.settings_service.get_config_with_fallback.side_effect = cfg
+
+    assert handler._get_llm_client(use_worker_model=True).config.model == "openai/gpt-4.1-mini"
+    assert handler._get_llm_client().config.model == "anthropic/claude-sonnet-4.6"
+
+    # No worker model configured -> falls back to the main model.
+    handler.settings_service.get_config_with_fallback.side_effect = lambda k, d=None: (
+        "" if k == "llm.worker_model" else cfg(k, d)
+    )
+    assert handler._get_llm_client(use_worker_model=True).config.model == (
+        "anthropic/claude-sonnet-4.6"
+    )
+
+
 # ---------------------------------------------------------------------------
 # handle_message wiring
 # ---------------------------------------------------------------------------
@@ -203,6 +237,7 @@ async def test_subtask_with_requested_tools_runs_as_focused_worker():
         channel="subtask",
         requested_tools=["python_execute"],
     )
+    handler._get_llm_client.assert_called_once_with(use_worker_model=True)
 
     kwargs = handler._execute_conversation_loop.call_args.kwargs
     tool_names = {t["function"]["name"] for t in kwargs["tools"]}
@@ -243,6 +278,8 @@ async def test_subtask_without_requested_tools_keeps_skill_selection():
     )
 
     handler._select_skills.assert_called_once()
+    # Sub-tasks always run on the worker model when one is configured.
+    handler._get_llm_client.assert_called_with(use_worker_model=True)
 
 
 # ---------------------------------------------------------------------------

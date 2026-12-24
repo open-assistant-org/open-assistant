@@ -543,7 +543,8 @@ class MessageHandler:
 
             # Step 7: Get LLM client
             logger.debug("Step 7: Creating LLM client...")
-            llm_client = self._get_llm_client()
+            # Dispatched sub-tasks run on the configured worker model.
+            llm_client = self._get_llm_client(use_worker_model=(channel == "subtask"))
             logger.debug("LLM client created")
 
         except Exception as e:
@@ -1356,9 +1357,16 @@ class MessageHandler:
         except Exception as exc:
             logger.debug(f"_send_progress_notification ({channel}): {exc}")
 
-    def _get_llm_client(self) -> LLMClient:
-        """Get LLM client configured from settings."""
+    def _get_llm_client(self, use_worker_model: bool = False) -> LLMClient:
+        """Get LLM client configured from settings.
+
+        With ``use_worker_model`` (dispatched sub-tasks) the configured
+        ``llm.worker_model`` becomes the primary model; without one set the
+        main model is used unchanged.
+        """
         llm_config = LLMConfig.from_settings(self.settings_service)
+        if use_worker_model:
+            llm_config = llm_config.model_copy(update={"model": llm_config.get_worker_model()})
 
         logger.debug(
             f"LLM config: provider={llm_config.provider}, model={llm_config.model}, "
