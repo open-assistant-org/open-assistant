@@ -22,6 +22,17 @@ from src.core.transparency_logger import transparency_logger
 from src.core.turn_context import bind_turn
 from src.models.skill import Skill
 from src.services import running_turns
+from src.services.completion_gate import (
+    STALL_WINDOW,
+    build_extension_nudge,
+    build_gate_prompt,
+    build_wrapup_reason,
+    normalize_verdict,
+    parse_verdict_content,
+    pending_step_descriptions,
+    plan_signature,
+    should_extend,
+)
 from src.services.conversation import ConversationService
 from src.services.memory import MemoryService
 from src.services.plan_helpers import (
@@ -1410,6 +1421,9 @@ class MessageHandler:
         resume_tool_call_history: Optional[deque] = None,
         resume_plan_nudge_count: int = 0,
         resume_trace_start: int = 0,
+        resume_effective_max_iterations: int = 0,
+        resume_extension_granted: bool = False,
+        resume_last_progress_iteration: int = 0,
         # Optional callback for streaming progress events to the caller
         event_callback: Optional[Callable[[dict], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
@@ -1439,11 +1453,15 @@ class MessageHandler:
             plan_nudge_count = resume_plan_nudge_count
             trace_start = resume_trace_start
             stuck_detected = False
+            extension_granted = resume_extension_granted
+            last_progress_iteration = max(resume_last_progress_iteration, resume_iteration)
             # Image handling only applies to fresh starts; on resume the media
             # model is irrelevant (and raw image data is already stripped), but
             # the variable must still exist for the loop below.
             model_for_media = None
         else:
+            extension_granted = False
+            last_progress_iteration = 0
             # Fresh start — build messages from scratch
             messages = [{"role": "system", "content": system_prompt}]
 
@@ -1582,13 +1600,61 @@ class MessageHandler:
                 f"Iterative plan detected: max_iterations={effective_max_iterations}, "
                 f"max_nudges={max_plan_nudges}"
             )
+        if resume_messages is not None and resume_effective_max_iterations > 0:
+            effective_max_iterations = max(
+                effective_max_iterations, resume_effective_max_iterations
+            )
+
+        turn_extension_budget = max(0, min(self._cfg_int("llm.turn_extension_budget", 15), 50))
 
         # Text from the previous LLM call that the client is showing as a
         # draft. It's withdrawn (text_reset) once the loop moves past it — a
         # preamble before tool calls, or an answer a nudge rejected.
         draft_streamed = False
 
-        while iteration < effective_max_iterations:
+        while True:
+            if iteration >= effective_max_iterations:
+                if draft_streamed:
+                    await self._emit(event_callback, {"type": "text_reset"})
+                    draft_streamed = False
+                boundary = await self._handle_completion_boundary(
+                    llm_client=llm_client,
+                    user_message=user_message,
+                    messages=messages,
+                    plan=plan,
+                    iteration=iteration,
+                    effective_max_iterations=effective_max_iterations,
+                    last_progress_iteration=last_progress_iteration,
+                    extension_granted=extension_granted,
+                    extension_budget=turn_extension_budget,
+                )
+                if boundary["extend"]:
+                    extension_granted = True
+                    effective_max_iterations = iteration + turn_extension_budget
+                    plan_nudge_count = 0
+                    messages.append({"role": "user", "content": boundary["nudge"]})
+                    logger.info(
+                        f"Granted {turn_extension_budget} extra turn(s) at iteration "
+                        f"{iteration} ({boundary['verdict']}: {boundary['reason']})"
+                    )
+                    continue
+                reason = build_wrapup_reason(
+                    verdict=boundary["verdict"],
+                    reason=boundary["reason"],
+                    advice=boundary["advice"],
+                    extension_used=extension_granted,
+                )
+                logger.warning(f"Turn budget exhausted ({effective_max_iterations}): {reason}")
+                final_response = await self._final_summary(
+                    llm_client,
+                    messages,
+                    reason,
+                    pending_step_descriptions(plan),
+                )
+                return self._build_result(
+                    final_response, tools_executed, iteration, stuck_detected, plan, _turn_trace()
+                )
+
             iteration += 1
             logger.debug(f"Iteration {iteration}/{self.max_iterations}")
             if draft_streamed:
@@ -1659,6 +1725,7 @@ class MessageHandler:
                     and plan.current_step.status == "in_progress"
                 ):
                     plan.complete_current()
+                    last_progress_iteration = iteration
                     logger.debug("Completed iterative plan step (LLM stopped calling tools)")
 
                 # If the plan still has pending steps, nudge the LLM to continue
@@ -1788,6 +1855,12 @@ class MessageHandler:
                         user_message=user_message,
                         final_response=final_response,
                         messages=messages,
+                        plan=plan,
+                        iteration=iteration,
+                        max_iterations=effective_max_iterations,
+                        recent_progress=(iteration - last_progress_iteration) < STALL_WINDOW,
+                        stalled=(iteration - last_progress_iteration) >= STALL_WINDOW,
+                        pending_desc=pending_step_descriptions(plan),
                     )
                     if not validation["complete"]:
                         validation_nudge_count += 1
@@ -1796,15 +1869,18 @@ class MessageHandler:
                             f"({validation_nudge_count}/{max_validation_nudges}): "
                             f"{validation['reason']}"
                         )
+                        advice = validation.get("advice") or ""
+                        advice_text = f"Advice: {advice} " if advice else ""
                         self._withhold(
                             messages,
                             final_response,
                             "[Internal: A validation check found the response incomplete. "
-                            f"Reason: {validation['reason']} "
+                            f"Reason: {validation['reason']} {advice_text}"
                             "You must provide the actual answer, data, or content directly "
                             "in your response — do NOT say you have found it or that it is "
                             "available. State the answer explicitly and completely. "
-                            "Do NOT repeat this message verbatim.]",
+                            "If you cannot continue without the user, call ask_user with one "
+                            "specific question. Do NOT repeat this message verbatim.]",
                         )
                         continue
 
@@ -1901,6 +1977,8 @@ class MessageHandler:
                             "tool-call notes, or call the original tool again."
                         }
                     )
+                    if stored is not None:
+                        last_progress_iteration = iteration
                     tool_results.append(
                         {
                             "role": "tool",
@@ -1942,6 +2020,8 @@ class MessageHandler:
                 if tool_name == "revise_plan" and plan:
                     logger.info(f"revise_plan called: action={arguments.get('action')}")
                     revision_result = self._handle_revise_plan(plan, arguments)
+                    if revision_result.get("success"):
+                        last_progress_iteration = iteration
                     tool_results.append(
                         {
                             "role": "tool",
@@ -1986,6 +2066,7 @@ class MessageHandler:
                         event_callback=event_callback,
                         tools=requested_tool_names,
                     )
+                    last_progress_iteration = iteration
                     skill_note = (
                         f" It will run as the '{skill_name}' specialist." if skill_name else ""
                     )
@@ -2029,6 +2110,7 @@ class MessageHandler:
                         }
                     else:
                         content = status
+                        last_progress_iteration = iteration
                     tool_results.append(
                         {
                             "role": "tool",
@@ -2111,6 +2193,7 @@ class MessageHandler:
                         timeout=timeout,
                         progress_callback=_wait_progress if requested_ids else None,
                     )
+                    last_progress_iteration = iteration
 
                     # Build completion summary and notify channel
                     completed = sum(1 for r in results.values() if r.get("status") == "completed")
@@ -2156,7 +2239,9 @@ class MessageHandler:
                     continue
 
                 # Track for stuck detection
-                tool_call_history.append((tool_name, json.dumps(arguments, sort_keys=True)))
+                _call_key = (tool_name, json.dumps(arguments, sort_keys=True))
+                _is_repeat_call = _call_key in tool_call_history
+                tool_call_history.append(_call_key)
                 tools_executed.append(tool_name)
 
                 # Emit tool_call event before execution — send only the first
@@ -2236,6 +2321,7 @@ class MessageHandler:
                         }
                         if plan is not None:
                             plan.variables[_var_key] = str(_out)
+                        last_progress_iteration = iteration
 
                 # Track which skill this tool belongs to and persist it as active
                 # so it remains available in subsequent messages without re-matching keywords.
@@ -2246,6 +2332,8 @@ class MessageHandler:
                 # Emit tool_result event
                 _result_summary = json.dumps(result)[:200]
                 _tool_success = "error" not in result and result.get("success", True) is not False
+                if _tool_success and not _is_repeat_call:
+                    last_progress_iteration = iteration
                 await self._emit(
                     event_callback,
                     {
@@ -2282,6 +2370,9 @@ class MessageHandler:
                     "tool_call_history": list(tool_call_history),
                     "plan_nudge_count": plan_nudge_count,
                     "trace_start": trace_start,
+                    "effective_max_iterations": effective_max_iterations,
+                    "extension_granted": extension_granted,
+                    "last_progress_iteration": last_progress_iteration,
                     "ask_user_tool_call_id": ask_user_pending["tool_call_id"],
                     "origin_channel": origin_channel or channel,
                 }
@@ -2317,7 +2408,10 @@ class MessageHandler:
 
             # Advance plan progress after successful tool execution
             if plan and tool_results:
+                _plan_sig = plan_signature(plan)
                 advanced = plan.advance()
+                if plan_signature(plan) != _plan_sig:
+                    last_progress_iteration = iteration
                 if advanced:
                     logger.debug(f"Plan advanced to step {advanced.number}: {advanced.description}")
                 elif not plan.current_step:
@@ -2337,37 +2431,46 @@ class MessageHandler:
             if self._is_stuck(tool_call_history):
                 logger.warning(f"Stuck detected at iteration {iteration}")
                 stuck_detected = True
-
-                # Force completion with explanation prompt
+                last_key = tool_call_history[-1] if tool_call_history else ()
+                stuck_evidence = f"repeated call: {last_key[0] if last_key else 'tool'}"
+                boundary = await self._handle_completion_boundary(
+                    llm_client=llm_client,
+                    user_message=user_message,
+                    messages=messages,
+                    plan=plan,
+                    iteration=iteration,
+                    effective_max_iterations=effective_max_iterations,
+                    last_progress_iteration=last_progress_iteration,
+                    extension_granted=extension_granted,
+                    extension_budget=turn_extension_budget,
+                    deterministic_stuck=stuck_evidence,
+                )
+                if boundary["extend"]:
+                    extension_granted = True
+                    effective_max_iterations = iteration + turn_extension_budget
+                    plan_nudge_count = 0
+                    tool_call_history.clear()
+                    messages.append({"role": "user", "content": boundary["nudge"]})
+                    logger.info(
+                        f"Granted {turn_extension_budget} recovery turn(s) at iteration "
+                        f"{iteration} ({boundary['verdict']}: {boundary['reason']})"
+                    )
+                    continue
+                reason = build_wrapup_reason(
+                    verdict=boundary["verdict"],
+                    reason=boundary["reason"],
+                    advice=boundary["advice"],
+                    extension_used=extension_granted,
+                )
                 final_response = await self._final_summary(
                     llm_client,
                     messages,
-                    "you are repeating the same tool calls. Use the information gathered so far, "
-                    "or explain what additional information you need from the user.",
+                    reason,
+                    pending_step_descriptions(plan),
                 )
-
                 return self._build_result(
                     final_response, tools_executed, iteration, True, plan, _turn_trace()
                 )
-
-        # Max iterations reached - nudge LLM to wrap up
-        logger.warning(f"Max iterations ({effective_max_iterations}) reached")
-        final_response = await self._final_summary(
-            llm_client,
-            messages,
-            "the iteration limit was reached.",
-            (
-                "; ".join(
-                    f"{s.number}. {s.description}" for s in plan.steps if s.status != "completed"
-                )
-                if plan
-                else ""
-            ),
-        )
-
-        return self._build_result(
-            final_response, tools_executed, iteration, False, plan, _turn_trace()
-        )
 
     @staticmethod
     def _build_result(
@@ -2402,70 +2505,129 @@ class MessageHandler:
         user_message: str,
         final_response: str,
         messages: List[Dict[str, Any]],
+        plan: Optional[PlanTracker] = None,
+        iteration: int = 0,
+        max_iterations: int = 0,
+        recent_progress: bool = True,
+        stalled: bool = False,
+        pending_desc: str = "",
+        deterministic_stuck: str = "",
     ) -> Dict[str, Any]:
-        """Ask the worker model whether the proposed response fully completes the task.
+        """Ask the worker model whether the proposed response completes the task.
 
-        Returns {"complete": True} or {"complete": False, "reason": "<explanation>"}.
-        Defaults to {"complete": True} on any parsing or API failure so a broken
-        validator never blocks a legitimate response.
+        Returns a normalized verdict dict with ``verdict``, ``complete``,
+        ``reason``, ``advice`` and ``available``. Defaults to complete on any
+        parsing or API failure so a broken validator never blocks a legitimate
+        response; ``available`` is False so boundary decisions do not grant
+        more turns on that basis.
         """
-        # Summarise which tools were actually called, to give the validator context.
-        tool_names_called: List[str] = []
-        for msg in messages:
-            for tc in msg.get("tool_calls") or []:
-                fn_name = (tc.get("function") or {}).get("name")
-                if fn_name:
-                    tool_names_called.append(fn_name)
-        tools_summary = ", ".join(tool_names_called) if tool_names_called else "none"
-
-        validation_messages = [
-            {
-                "role": "system",
-                "content": (
-                    "You are a strict task-completion validator. "
-                    "Given an original task and a proposed final response, decide whether "
-                    "the task has been fully carried out. "
-                    "CRITICAL: The response must contain the actual answer, data, or content "
-                    "requested — not merely a statement that the answer was found or is available. "
-                    "Mark as incomplete if the response says things like 'I found the answer', "
-                    "'I have all the information', 'the result is available', or any similar "
-                    "phrasing that references the answer without actually stating it. "
-                    "Reply with JSON only — no prose, no markdown:\n"
-                    '  {"complete": true}\n'
-                    '  {"complete": false, "reason": "<short explanation of what is missing>"}'
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    f"ORIGINAL TASK:\n{user_message}\n\n"
-                    f"TOOLS CALLED DURING EXECUTION: {tools_summary}\n\n"
-                    f"PROPOSED FINAL RESPONSE:\n{final_response}\n\n"
-                    "Does the response contain the actual answer/content (not just a claim that "
-                    "the answer exists or was found)? Reply with JSON only."
-                ),
-            },
-        ]
-
+        prompt_messages = build_gate_prompt(
+            user_message=user_message,
+            final_response=final_response,
+            messages=messages,
+            plan=plan,
+            iteration=iteration,
+            max_iterations=max_iterations,
+            pending_desc=pending_desc,
+            recent_progress=recent_progress,
+            stalled=stalled,
+            deterministic_stuck=deterministic_stuck,
+        )
         try:
             resp = await run_llm_blocking(
                 llm_client.complete,
-                messages=validation_messages,
+                messages=prompt_messages,
                 model_override=llm_client.config.get_worker_model(),
-                max_tokens=120,
+                max_tokens=220,
             )
             content = (resp.choices[0].message.content or "").strip()
-            match = re.search(r"\{.*\}", content, re.DOTALL)
-            if match:
-                data = json.loads(match.group())
-                return {
-                    "complete": bool(data.get("complete", True)),
-                    "reason": data.get("reason", ""),
-                }
+            verdict = parse_verdict_content(content)
+            if verdict is not None:
+                verdict["available"] = True
+                return verdict
+            logger.warning("Response validation returned no parseable JSON")
         except Exception as exc:
             logger.warning(f"Response validation call failed, assuming complete: {exc}")
 
-        return {"complete": True, "reason": ""}
+        return {
+            "verdict": "complete",
+            "complete": True,
+            "reason": "",
+            "advice": "",
+            "available": False,
+        }
+
+    async def _handle_completion_boundary(
+        self,
+        *,
+        llm_client: LLMClient,
+        user_message: str,
+        messages: List[Dict[str, Any]],
+        plan: Optional[PlanTracker],
+        iteration: int,
+        effective_max_iterations: int,
+        last_progress_iteration: int,
+        extension_granted: bool,
+        extension_budget: int,
+        deterministic_stuck: str = "",
+    ) -> Dict[str, Any]:
+        """Assess a run at its turn budget or a detected loop.
+
+        Returns {"extend": True, "nudge", ...} when a one-time extension should
+        be granted, otherwise {"extend": False, "verdict", "reason", "advice"}
+        to let the caller wrap up with actionable instructions.
+        """
+        pending_desc = pending_step_descriptions(plan)
+        recent_progress = (iteration - last_progress_iteration) < STALL_WINDOW
+        validation = await self._validate_response(
+            llm_client=llm_client,
+            user_message=user_message,
+            final_response="",
+            messages=messages,
+            plan=plan,
+            iteration=iteration,
+            max_iterations=effective_max_iterations,
+            recent_progress=recent_progress,
+            stalled=not recent_progress,
+            pending_desc=pending_desc,
+            deterministic_stuck=deterministic_stuck,
+        )
+        verdict_info = normalize_verdict(validation)
+        verdict = verdict_info["verdict"]
+        available = validation.get("available", True)
+        if deterministic_stuck and verdict not in ("stuck", "blocked"):
+            verdict = "stuck"
+            verdict_info["verdict"] = "stuck"
+
+        extend = available and should_extend(
+            verdict=verdict,
+            extension_granted=extension_granted,
+            budget=extension_budget,
+            recent_progress=recent_progress,
+        )
+        if extend:
+            nudge = build_extension_nudge(
+                verdict=verdict,
+                reason=verdict_info["reason"],
+                advice=verdict_info["advice"],
+                pending_desc=pending_desc,
+                budget=extension_budget,
+                unseen_notice=UNSEEN_NOTICE,
+                deterministic_stuck=deterministic_stuck,
+            )
+            return {
+                "extend": True,
+                "verdict": verdict,
+                "reason": verdict_info["reason"],
+                "advice": verdict_info["advice"],
+                "nudge": nudge,
+            }
+        return {
+            "extend": False,
+            "verdict": verdict,
+            "reason": verdict_info["reason"],
+            "advice": verdict_info["advice"],
+        }
 
     # ------------------------------------------------------------------
     # Adaptive planning helpers
@@ -2600,6 +2762,9 @@ class MessageHandler:
             maxlen=10,
         )
         plan_nudge_count = suspended_state.get("plan_nudge_count", 0)
+        effective_max_iterations = suspended_state.get("effective_max_iterations", 0)
+        extension_granted = bool(suspended_state.get("extension_granted", False))
+        last_progress_iteration = suspended_state.get("last_progress_iteration", 0)
 
         # Find and update the ask_user tool result with the user's answer
         ask_user_tc_id = suspended_state.get("ask_user_tool_call_id")
@@ -2647,6 +2812,9 @@ class MessageHandler:
             resume_tools_executed=tools_executed,
             resume_tool_call_history=tool_call_history,
             resume_plan_nudge_count=plan_nudge_count,
+            resume_effective_max_iterations=effective_max_iterations,
+            resume_extension_granted=extension_granted,
+            resume_last_progress_iteration=last_progress_iteration,
             origin_channel=origin_channel,
             resume_trace_start=suspended_state.get("trace_start", 0),
             event_callback=event_callback,
