@@ -57,8 +57,8 @@ RESTART_RETRY_INTERVAL_SECONDS = 30 * 60
 SUPERVISOR_SOCKET = os.getenv("SUPERVISOR_SOCKET", "/tmp/supervisor.sock")
 SUPERVISOR_PROGRAM = "whatsapp-bridge"
 
-# Set to false/0/no/off to not run the WhatsApp bridge at all (like managed
-# instances do). This must match the guard in supervisord.conf.
+# Set to false/0/no/off to not run the WhatsApp bridge at all. This must
+# match the guard in supervisord.conf.
 BRIDGE_ENABLED_ENV = "WHATSAPP_BRIDGE_ENABLED"
 
 
