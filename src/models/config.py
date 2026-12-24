@@ -538,6 +538,23 @@ SETTING_DEFINITIONS: Dict[str, SettingDefinition] = {
         display_order=19,
         ui_widget="number",
     ),
+    "llm.turn_extension_budget": SettingDefinition(
+        key="llm.turn_extension_budget",
+        display_name="Extra turns when a run is cut off",
+        description=(
+            "When the assistant runs out of its normal turn budget with work still in "
+            "progress, it may be granted this many extra turns once, based on a "
+            "completion check. Set to 0 to disable the extension."
+        ),
+        value_type=SettingValueType.INT,
+        category=ConfigCategory.LLM,
+        default_value=15,
+        min_value=0,
+        max_value=50,
+        env_var_name="LLM_TURN_EXTENSION_BUDGET",
+        display_order=20,
+        ui_widget="number",
+    ),
     "llm.media_model": SettingDefinition(
         key="llm.media_model",
         display_name="Media model",
