@@ -269,6 +269,7 @@ class MessageHandler:
         image_mimetype: Optional[str] = None,
         event_callback: Optional[Callable[[dict], Awaitable[None]]] = None,
         pinned_skill: Optional[str] = None,
+        requested_tools: Optional[List[str]] = None,
         reply_thread_ts: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
@@ -290,6 +291,14 @@ class MessageHandler:
             reply_thread_ts: Optional Slack thread timestamp.  When set,
                 out-of-band progress notifications are posted inside that
                 thread instead of at the channel root.
+            pinned_skill: Optional specialist skill name. When set (dispatched
+                sub-tasks), keyword-based skill selection is bypassed and the
+                sub-task runs with only that skill's context prompt and tools.
+            requested_tools: Optional explicit list of tool names for a
+                dispatched sub-task. When set (and no pinned skill), the
+                sub-task runs as a focused worker: it gets exactly these
+                tools (validated against the registry and enabled settings)
+                and a compact worker prompt instead of full agent personas.
 
         Returns:
             Dictionary with response, conversation_id, skills_used,
@@ -459,6 +468,9 @@ class MessageHandler:
             # specialist skill, bypass keyword-based selection and use only
             # that skill's context-prompt and tools.
             logger.debug("Step 4: Selecting skills...")
+            focused_worker = False
+            available_requested: List[str] = []
+            unavailable_requested: List[str] = []
             if pinned_skill:
                 pinned = self.skill_repo.get_skill_by_name(pinned_skill)
                 if pinned:
@@ -478,6 +490,21 @@ class MessageHandler:
                     selected_skills = self._select_skills(
                         selection_message, conversation_id=conv_id
                     )
+            elif requested_tools:
+                # Focused-worker sub-task: run with exactly the requested
+                # tools instead of whatever keyword-selected skills happen
+                # to carry. The skills owning those tools still contribute
+                # their context prompts, so admin-configured tool
+                # instructions follow the tools automatically.
+                focused_worker = True
+                owning_skills, available_requested, unavailable_requested = (
+                    self._resolve_requested_tools(requested_tools)
+                )
+                selected_skills = owning_skills
+                logger.info(
+                    f"Sub-task running as focused worker: tools={available_requested}"
+                    + (f" (unavailable: {unavailable_requested})" if unavailable_requested else "")
+                )
             else:
                 selection_message = self._contextualize_message_for_skill_selection(
                     message, context.get("recent_messages", [])
@@ -489,7 +516,12 @@ class MessageHandler:
 
             # Step 5: Build system prompt
             logger.debug("Step 5: Building system prompt...")
-            system_prompt = self._build_system_prompt(selected_skills, context)
+            if focused_worker:
+                system_prompt = self._build_subtask_worker_prompt(
+                    message, selected_skills, available_requested, unavailable_requested
+                )
+            else:
+                system_prompt = self._build_system_prompt(selected_skills, context)
             logger.debug(f"System prompt: {len(system_prompt)} chars")
 
             # Persist the system prompt once per conversation as an internal
@@ -501,14 +533,18 @@ class MessageHandler:
 
             # Step 6: Get tools from selected skills
             logger.debug("Step 6: Getting tools...")
-            tools = self._get_tools_from_skills(selected_skills)
+            if focused_worker:
+                tools = self._tools_for_requested(available_requested)
+            else:
+                tools = self._get_tools_from_skills(selected_skills)
             allowed_tools = (metadata or {}).get("allowed_tools")
             tools = self._restrict_tools(tools, allowed_tools)
             logger.debug(f"Available tools: {len(tools)}")
 
             # Step 7: Get LLM client
             logger.debug("Step 7: Creating LLM client...")
-            llm_client = self._get_llm_client()
+            # Dispatched sub-tasks run on the configured worker model.
+            llm_client = self._get_llm_client(use_worker_model=(channel == "subtask"))
             logger.debug("LLM client created")
 
         except Exception as e:
@@ -525,7 +561,12 @@ class MessageHandler:
             # Group threads wrap the request in a roster + transcript prompt;
             # the planner's length/verb heuristics fire on that wrapper rather
             # than on what was asked, producing plans unrelated to the request.
-            if channel != "group" and tools and Planner.should_plan(message, selected_skills):
+            if (
+                channel != "group"
+                and not focused_worker
+                and tools
+                and Planner.should_plan(message, selected_skills)
+            ):
                 logger.info("Complex request detected — generating plan")
 
                 # Give the planner ALL enabled skills so it can plan across
@@ -563,10 +604,10 @@ class MessageHandler:
         # - a multi-step plan is active, OR
         # - ≥2 skills were selected (multi-service request that may benefit
         #   from parallel fan-out even without an explicit plan), OR
-        # - this is not a pinned sub-task (pinned sub-tasks are focused single
-        #   specialists that don't need to delegate further).
+        # - this is not a pinned or focused-worker sub-task (both are single
+        #   focused executions that don't need to delegate further).
         should_inject_dispatch = (plan and plan.total > 1) or (
-            not pinned_skill and len(selected_skills) >= 2
+            not pinned_skill and not focused_worker and len(selected_skills) >= 2
         )
         if should_inject_dispatch:
             tools = self._inject_plan_tools(tools)
@@ -576,7 +617,9 @@ class MessageHandler:
                 f"skills={len(selected_skills)}, pinned={pinned_skill})"
             )
 
-        tools, system_prompt = self._scheduled_questions(channel, tools, system_prompt)
+        tools, system_prompt = self._scheduled_questions(
+            channel, tools, system_prompt, focused_worker
+        )
         # Plan/dispatch/ask_user/recall injection above must not widen a restricted run.
         tools = self._restrict_tools(tools, allowed_tools)
 
@@ -1054,19 +1097,7 @@ class MessageHandler:
 
         """
 
-        # Add current date/time for temporal context, using the user's timezone
-        user_tz_name = self.settings_service.get_config_with_fallback("user.timezone", "UTC")
-        try:
-            user_tz = ZoneInfo(user_tz_name)
-        except Exception:
-            logger.warning(f"Invalid timezone '{user_tz_name}', falling back to UTC")
-            user_tz = timezone.utc
-        current_time = datetime.now(user_tz).strftime("%Y-%m-%d %H:%M:%S")
-        first_day = self.settings_service.get_config_with_fallback(
-            "user.first_day_of_week", "Monday"
-        )
-        base_prompt += f"Current date and time: {current_time} (timezone: {user_tz_name})\n"
-        base_prompt += f"First day of the week: {first_day}\n\n"
+        base_prompt += self._temporal_context()
 
         # Add memory if available
         if context.get("memory"):
@@ -1094,6 +1125,23 @@ class MessageHandler:
 
         return base_prompt
 
+    def _temporal_context(self) -> str:
+        """Current date/time lines for system prompts, in the user's timezone."""
+        user_tz_name = self.settings_service.get_config_with_fallback("user.timezone", "UTC")
+        try:
+            user_tz = ZoneInfo(user_tz_name)
+        except Exception:
+            logger.warning(f"Invalid timezone '{user_tz_name}', falling back to UTC")
+            user_tz = timezone.utc
+        current_time = datetime.now(user_tz).strftime("%Y-%m-%d %H:%M:%S")
+        first_day = self.settings_service.get_config_with_fallback(
+            "user.first_day_of_week", "Monday"
+        )
+        return (
+            f"Current date and time: {current_time} (timezone: {user_tz_name})\n"
+            f"First day of the week: {first_day}\n\n"
+        )
+
     # Meta-tools that are always available regardless of skill selection.
     # These operate on other tools rather than a specific integration.
     ALWAYS_AVAILABLE_TOOLS = {"batch_tool", "loop_tool"}
@@ -1111,11 +1159,19 @@ class MessageHandler:
         return tools
 
     def _scheduled_questions(
-        self, channel: str, tools: List[Dict[str, Any]], system_prompt: str
+        self,
+        channel: str,
+        tools: List[Dict[str, Any]],
+        system_prompt: str,
+        focused_worker: bool = False,
     ) -> tuple[List[Dict[str, Any]], str]:
         """With ``automations.ask_user`` on: scheduled runs get ask_user, and chats
         that can create or change scheduled tasks learn how those runs ask."""
         if not self._cfg_bool("automations.ask_user", False):
+            return tools, system_prompt
+        if focused_worker:
+            # Focused workers never ask the user questions (their prompt says
+            # so); the scheduling notes would contradict that instruction.
             return tools, system_prompt
         if channel == "system":
             return self._with_ask_user(tools), system_prompt + SCHEDULED_ASK_USER_NOTE
@@ -1140,6 +1196,90 @@ class MessageHandler:
         all_tools = self.tool_registry.get_openai_tools(self.settings_service.settings_repo)
         ask = [t for t in all_tools if t["function"]["name"] == "ask_user"]
         return [*tools, *ask]
+
+    def _resolve_requested_tools(
+        self, requested_tools: List[str]
+    ) -> Tuple[List[Skill], List[str], List[str]]:
+        """Resolve explicitly requested tool names for a dispatched sub-task.
+
+        Returns ``(owning_skills, available, unavailable)``. A tool is
+        available when it exists in the registry *and* is enabled in settings
+        (the same filter applied to every tool list). Every enabled skill
+        that lists a requested tool contributes its context prompt to the
+        worker prompt, so instructions an admin configured for an agent
+        follow that agent's tools into the sub-task.
+        """
+        settings_repo = self.settings_service.settings_repo
+        enabled_names = {
+            schema.name
+            for schema in self.tool_registry.list_tools(settings_repo, enabled_only=True)
+        }
+        available = [t for t in requested_tools if t in enabled_names]
+        unavailable = [t for t in requested_tools if t not in enabled_names]
+
+        owning: Dict[str, Skill] = {}
+        wanted = set(available)
+        for skill in self.skill_repo.get_enabled_skills():
+            if skill.tools and wanted.intersection(skill.tools) and skill.name not in owning:
+                owning[skill.name] = skill
+        return list(owning.values()), available, unavailable
+
+    def _tools_for_requested(self, available_requested: List[str]) -> List[Dict[str, Any]]:
+        """Build the OpenAI tool list for a focused-worker sub-task."""
+        settings_repo = self.settings_service.settings_repo
+        all_tools = self.tool_registry.get_openai_tools(settings_repo)
+        wanted = set(available_requested) | self.ALWAYS_AVAILABLE_TOOLS
+        return [tool for tool in all_tools if tool["function"]["name"] in wanted]
+
+    def _build_subtask_worker_prompt(
+        self,
+        goal: str,
+        skills: List[Skill],
+        available_tools: List[str],
+        unavailable_tools: List[str],
+    ) -> str:
+        """Compact system prompt for a focused-worker sub-task.
+
+        Unlike :meth:`_build_system_prompt` this carries no memory, soul, or
+        unrelated agent personas — only the goal, execution rules, the
+        date/time context, and the context prompts of the skills that own the
+        requested tools.
+        """
+        prompt = (
+            "You are a focused task worker executing one step of a larger task. "
+            "There is no interactive user on this channel — complete the goal "
+            "below autonomously.\n\n"
+            "RULES:\n"
+            "1. Use the tools provided to accomplish the goal — never invent results.\n"
+            "2. When you need to apply the same action to many items, use batch_tool "
+            "(one call per item) or loop_tool (a pipeline of calls per item).\n"
+            '3. If a tool returns a result with a "file" key, the data was offloaded '
+            "to that path — pass the path to follow-up tool calls instead of processing "
+            "it inline.\n"
+            "4. If a tool call fails, adjust the approach and retry; report persistent "
+            "failures honestly.\n"
+            "5. Do not ask questions and do not dispatch further sub-tasks. If blocked, "
+            "report what you completed and what is missing.\n"
+            "6. Your final reply (the one without tool calls) is the only thing returned "
+            "to the coordinator — include the complete result in full, never a status "
+            "update.\n"
+            "7. Stay within the goal — do not perform unrelated work.\n\n"
+            f"Tools available for this step: {', '.join(available_tools)}\n\n"
+        )
+        prompt += self._temporal_context()
+        if skills:
+            prompt += "# Instructions for the tools you are using\n\n"
+            for skill in skills:
+                prompt += f"## {skill.display_name}\n{skill.context_prompt}\n\n"
+        if unavailable_tools:
+            prompt += (
+                f"NOTE: The coordinator also requested tools that are not available and "
+                f"were not provided: {', '.join(unavailable_tools)}. Accomplish as much of "
+                "the goal as possible with the tools above and state clearly in your final "
+                "reply which parts could not be done and why.\n\n"
+            )
+        prompt += f"# Goal\n{goal.strip()}\n"
+        return prompt
 
     def _get_tools_from_skills(self, skills: List[Skill]) -> List[Dict[str, Any]]:
         """Get tool definitions from selected skills in OpenAI format."""
@@ -1217,9 +1357,16 @@ class MessageHandler:
         except Exception as exc:
             logger.debug(f"_send_progress_notification ({channel}): {exc}")
 
-    def _get_llm_client(self) -> LLMClient:
-        """Get LLM client configured from settings."""
+    def _get_llm_client(self, use_worker_model: bool = False) -> LLMClient:
+        """Get LLM client configured from settings.
+
+        With ``use_worker_model`` (dispatched sub-tasks) the configured
+        ``llm.worker_model`` becomes the primary model; without one set the
+        main model is used unchanged.
+        """
         llm_config = LLMConfig.from_settings(self.settings_service)
+        if use_worker_model:
+            llm_config = llm_config.model_copy(update={"model": llm_config.get_worker_model()})
 
         logger.debug(
             f"LLM config: provider={llm_config.provider}, model={llm_config.model}, "
@@ -1812,6 +1959,14 @@ class MessageHandler:
                     description = arguments.get("description", "")
                     context = arguments.get("context", "")
                     skill_name = arguments.get("skill") or None
+                    requested_tool_names = arguments.get("tools") or None
+                    if requested_tool_names is not None:
+                        if not isinstance(requested_tool_names, list) or not all(
+                            isinstance(t, str) for t in requested_tool_names
+                        ):
+                            requested_tool_names = None
+                        else:
+                            requested_tool_names = [t for t in requested_tool_names if t.strip()]
                     # Coordination shouldn't eat into the work budget (see
                     # MAX_COORDINATION_ITERATIONS).
                     effective_max_iterations = min(
@@ -1821,6 +1976,7 @@ class MessageHandler:
                     logger.info(
                         f"dispatch_task called: {description[:100]}"
                         + (f" [skill={skill_name}]" if skill_name else "")
+                        + (f" [tools={requested_tool_names}]" if requested_tool_names else "")
                     )
                     task_id = self.async_task_dispatcher.dispatch(
                         description,
@@ -1828,10 +1984,16 @@ class MessageHandler:
                         skill=skill_name,
                         conversation_id=conversation_id,
                         event_callback=event_callback,
+                        tools=requested_tool_names,
                     )
                     skill_note = (
                         f" It will run as the '{skill_name}' specialist." if skill_name else ""
                     )
+                    if requested_tool_names and not skill_name:
+                        skill_note += (
+                            f" It will run as a focused worker with tools: "
+                            f"{', '.join(requested_tool_names)}."
+                        )
                     tool_results.append(
                         {
                             "role": "tool",

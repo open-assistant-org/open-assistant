@@ -18,7 +18,7 @@ from src.services.async_task_dispatcher import AsyncTaskDispatcher
 
 @pytest.mark.asyncio
 async def test_waited_tasks_complete_and_report_results():
-    async def handler(message, channel="subtask", pinned_skill=None):
+    async def handler(message, channel="subtask", pinned_skill=None, requested_tools=None):
         await asyncio.sleep(0.01)
         return {"response": f"done:{message}", "tools_executed": ["t"]}
 
@@ -37,7 +37,7 @@ async def test_slow_task_reported_running_not_cancelled():
     """A task that outruns the wait window stays 'running' and keeps going."""
     started = asyncio.Event()
 
-    async def slow_handler(message, channel="subtask", pinned_skill=None):
+    async def slow_handler(message, channel="subtask", pinned_skill=None, requested_tools=None):
         started.set()
         await asyncio.sleep(0.3)
         return {"response": "late", "tools_executed": []}
@@ -66,7 +66,7 @@ async def test_concurrency_cap_limits_simultaneous_tasks(monkeypatch):
     active = 0
     peak = 0
 
-    async def handler(message, channel="subtask", pinned_skill=None):
+    async def handler(message, channel="subtask", pinned_skill=None, requested_tools=None):
         nonlocal active, peak
         active += 1
         peak = max(peak, active)
@@ -104,7 +104,7 @@ async def test_fanout_depth_limit(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_collect_unreported_surfaces_finished_tasks():
-    async def handler(message, channel="subtask", pinned_skill=None):
+    async def handler(message, channel="subtask", pinned_skill=None, requested_tools=None):
         await asyncio.sleep(0.01)
         return {"response": "res", "tools_executed": []}
 
@@ -130,7 +130,9 @@ async def test_subtask_events_forwarded_with_tags_and_text_filtered():
     async def parent_cb(event):
         received.append(event)
 
-    async def handler(message, channel="subtask", pinned_skill=None, event_callback=None):
+    async def handler(
+        message, channel="subtask", pinned_skill=None, requested_tools=None, event_callback=None
+    ):
         await event_callback({"type": "text_delta", "delta": "hi"})
         await event_callback({"type": "tool_call", "tool": "create_html", "call_id": "c1"})
         await event_callback({"type": "tool_result", "tool": "create_html", "success": True})
@@ -148,7 +150,7 @@ async def test_subtask_events_forwarded_with_tags_and_text_filtered():
 
 @pytest.mark.asyncio
 async def test_handler_without_event_callback_still_works():
-    async def handler(message, channel="subtask", pinned_skill=None):
+    async def handler(message, channel="subtask", pinned_skill=None, requested_tools=None):
         return {"response": "ok", "tools_executed": []}
 
     d = AsyncTaskDispatcher(handler)

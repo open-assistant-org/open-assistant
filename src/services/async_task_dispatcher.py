@@ -39,6 +39,10 @@ class AsyncTask:
     task_id: str
     description: str
     skill: Optional[str] = None  # pinned specialist skill name, if any
+    # Explicit tool names requested for this sub-task.  When set (and no skill
+    # is pinned), the sub-task runs as a focused worker with exactly these
+    # tools instead of deriving its tool set from keyword-selected skills.
+    tools: Optional[List[str]] = None
     status: str = "running"  # running | completed | failed
     result: str = ""
     error: str = ""
@@ -67,6 +71,7 @@ class AsyncTask:
             "description": self.description,
             "status": self.status,
             **({"skill": self.skill} if self.skill else {}),
+            **({"tools": self.tools} if self.tools else {}),
             # Only include result / error when relevant to reduce token waste
             **({"result": self.result} if self.status == "completed" else {}),
             **({"error": self.error} if self.status == "failed" else {}),
@@ -108,6 +113,7 @@ class AsyncTaskDispatcher:
                     message: str,
                     channel: str = "subtask",
                     pinned_skill: Optional[str] = None,
+                    requested_tools: Optional[List[str]] = None,
                 ) -> dict
 
             Typically ``MessageHandler.handle_message`` bound to an instance.
@@ -131,6 +137,7 @@ class AsyncTaskDispatcher:
         skill: Optional[str] = None,
         conversation_id: Optional[str] = None,
         event_callback: Optional[Callable[[dict], Awaitable[None]]] = None,
+        tools: Optional[List[str]] = None,
     ) -> str:
         """
         Dispatch *description* as an async sub-task.
@@ -148,6 +155,10 @@ class AsyncTaskDispatcher:
                 the sub-task's ``tool_call`` / ``tool_result`` / ``tool_progress``
                 events are forwarded (tagged with ``subtask_id`` and ``skill``),
                 bracketed by ``subtask_start`` / ``subtask_end``.
+            tools: Optional explicit list of tool names the sub-task needs.
+                When set (and no skill is pinned), the sub-task runs as a
+                focused worker with exactly these tools instead of deriving
+                its tool set from keyword-selected skills.
 
         Returns:
             A short *task_id* string (8 hex chars).  Pass this to
@@ -162,6 +173,7 @@ class AsyncTaskDispatcher:
             task_id=task_id,
             description=description,
             skill=skill,
+            tools=tools or None,
             conversation_id=conversation_id or "",
         )
         task._event_callback = event_callback
@@ -200,6 +212,7 @@ class AsyncTaskDispatcher:
                         "description": description,
                         "context": context,
                         "skill": skill,
+                        "tools": tools,
                     },
                     status="running",
                 )
@@ -465,6 +478,7 @@ class AsyncTaskDispatcher:
                     message=message,
                     channel="subtask",
                     pinned_skill=task.skill,
+                    requested_tools=task.tools,
                     **extra_kwargs,
                 )
                 task.status = "completed"
