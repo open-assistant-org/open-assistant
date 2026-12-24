@@ -238,7 +238,6 @@ def build_wrapup_reason(
     verdict: str,
     reason: str,
     advice: str,
-    extension_used: bool = False,
 ) -> str:
     """Internal reason passed to _final_summary when the run has to wrap up."""
     if verdict == "complete":
@@ -256,11 +255,7 @@ def build_wrapup_reason(
             f"name what was tried and the concrete next step: {detail}"
         )
     if verdict == "needs_more_turns":
-        base = (
-            "the turn limit was reached before the task was finished"
-            if extension_used
-            else "the run stalled before the task was finished"
-        )
+        base = "the turn limit was reached before the task was finished"
         if advice:
             base += f". The next step would be: {advice}"
         return base

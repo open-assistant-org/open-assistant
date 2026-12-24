@@ -253,14 +253,8 @@ class TestCompletionGateHelpers:
         assert "blocked" in blocked and "ask for the API key" in blocked
         stuck = build_wrapup_reason(verdict="stuck", reason="loop", advice="try another tool")
         assert "stuck" in stuck and "try another tool" in stuck
-        stalled = build_wrapup_reason(
-            verdict="needs_more_turns", reason="", advice="next step", extension_used=False
-        )
-        assert "stalled" in stalled
-        exhausted = build_wrapup_reason(
-            verdict="needs_more_turns", reason="", advice="next step", extension_used=True
-        )
-        assert "turn limit" in exhausted
+        stopped = build_wrapup_reason(verdict="needs_more_turns", reason="", advice="next step")
+        assert "turn limit" in stopped and "next step" in stopped
 
 
 class TestTurnExtensionSetting:
@@ -412,6 +406,9 @@ class TestTurnExtensionLoop:
         assert result["response"] == "Best effort answer."
         assert result["iterations"] == 2
         assert h._validate_response.await_count == 1
+        summary_messages = llm.complete.call_args_list[0].kwargs["messages"]
+        assert "turn limit was reached" in summary_messages[-1]["content"]
+        assert "task is complete" not in summary_messages[-1]["content"]
 
     @pytest.mark.asyncio
     async def test_stalled_run_without_progress_does_not_extend(self):
@@ -462,12 +459,17 @@ class TestTurnExtensionLoop:
             return_value=_verdict("stuck", reason="repeating lookup", advice="try another tool")
         )
         same = _tcall("lookup", {"q": "a"}, "c1")
-        turns = [([""], [same]) for _ in range(6)]
+        turns = [([""], [same]) for _ in range(5)] + [(["Still checking..."], [same])]
         llm = _llm(*turns, final_summary="Could not finish.")
-        result = await _run(h, llm)
+        events = []
+        result = await _run(h, llm, events)
         assert result["response"] == "Could not finish."
         assert result["iterations"] == 6
         assert h._validate_response.await_count == 2
+        # The streamed preamble of the stuck iteration is withdrawn before wrap-up.
+        assert any(e["type"] == "text_reset" for e in events)
+        last_delta = max(i for i, e in enumerate(events) if e["type"] == "text_delta")
+        assert any(e["type"] == "text_reset" for e in events[last_delta + 1 :])
 
     @pytest.mark.asyncio
     async def test_resume_preserves_extension_state(self):

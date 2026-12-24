@@ -1642,7 +1642,6 @@ class MessageHandler:
                     verdict=boundary["verdict"],
                     reason=boundary["reason"],
                     advice=boundary["advice"],
-                    extension_used=extension_granted,
                 )
                 logger.warning(f"Turn budget exhausted ({effective_max_iterations}): {reason}")
                 final_response = await self._final_summary(
@@ -2456,11 +2455,13 @@ class MessageHandler:
                         f"{iteration} ({boundary['verdict']}: {boundary['reason']})"
                     )
                     continue
+                if draft_streamed:
+                    await self._emit(event_callback, {"type": "text_reset"})
+                    draft_streamed = False
                 reason = build_wrapup_reason(
                     verdict=boundary["verdict"],
                     reason=boundary["reason"],
                     advice=boundary["advice"],
-                    extension_used=extension_granted,
                 )
                 final_response = await self._final_summary(
                     llm_client,
@@ -2598,6 +2599,10 @@ class MessageHandler:
         if deterministic_stuck and verdict not in ("stuck", "blocked"):
             verdict = "stuck"
             verdict_info["verdict"] = "stuck"
+        elif not available:
+            # A failed validator call must not frame a cut-off run as complete.
+            verdict = "needs_more_turns"
+            verdict_info["verdict"] = "needs_more_turns"
 
         extend = available and should_extend(
             verdict=verdict,
