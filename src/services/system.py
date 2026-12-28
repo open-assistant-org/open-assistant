@@ -3,12 +3,14 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from src.core.llm_client import LLMClient, LLMConfig
 from src.services.embedding import EmbeddingService
@@ -602,6 +604,89 @@ class SystemService:
 
     # ---- Conversation text retrieval ----
 
+    # ---- Time / LIKE helpers shared by recall and conversation-text tools ----
+
+    def _user_timezone(self) -> ZoneInfo:
+        """The user's configured timezone (user.timezone), falling back to UTC."""
+        tz_name = "UTC"
+        if self._settings_service is not None:
+            try:
+                tz_name = (
+                    self._settings_service.get_config_with_fallback("user.timezone", "UTC") or "UTC"
+                )
+            except Exception:
+                tz_name = "UTC"
+        try:
+            return ZoneInfo(str(tz_name))
+        except Exception:
+            return ZoneInfo("UTC")
+
+    @staticmethod
+    def _to_utc_iso(dt: datetime) -> str:
+        """Naive-UTC ISO string, the format messages.timestamp is stored in."""
+        return dt.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+
+    def _parse_date_bound(self, value: str, end_of_day: bool = False) -> str:
+        """Parse an ISO date or datetime into a naive-UTC bound.
+
+        Date-only values (YYYY-MM-DD) mean local midnight (or local end-of-day for
+        ``date_to``). Naive datetimes are interpreted in the user's timezone.
+        """
+        text = (value or "").strip()
+        tz = self._user_timezone()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            day = datetime.strptime(text, "%Y-%m-%d")
+            if end_of_day:
+                local = day.replace(hour=23, minute=59, second=59, microsecond=999999, tzinfo=tz)
+            else:
+                local = day.replace(tzinfo=tz)
+            return self._to_utc_iso(local)
+        parsed = datetime.fromisoformat(text)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=tz)
+        return self._to_utc_iso(parsed)
+
+    def _resolve_when(self, when: str) -> Tuple[Optional[str], Optional[str], str]:
+        """Resolve a natural-language time phrase to UTC ISO bounds in the user's timezone.
+
+        Returns (since, until, description); since/until are None when the phrase is
+        not recognized so the caller can surface that instead of silently widening.
+        """
+        tz = self._user_timezone()
+        now = datetime.now(tz)
+        text = (when or "").strip().lower()
+        day = timedelta(days=1)
+        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        def bounds(start: datetime, end: datetime, label: str):
+            return self._to_utc_iso(start), self._to_utc_iso(end), label
+
+        if text == "today":
+            return bounds(today_start, now, "today")
+        if text == "yesterday":
+            return bounds(today_start - day, today_start, "yesterday")
+        match = re.fullmatch(r"(?:last|past)\s+(\d+)\s+days?", text)
+        if match:
+            n = min(int(match.group(1)), 365)
+            return bounds(now - day * n, now, f"last {n} days")
+        if text in ("this week", "last week"):
+            monday = today_start - timedelta(days=today_start.weekday())
+            if text == "this week":
+                return bounds(monday, now, "this week")
+            return bounds(monday - 7 * day, monday, "last week")
+        if text == "this month":
+            return bounds(today_start.replace(day=1), now, "this month")
+        if text == "last month":
+            first = today_start.replace(day=1)
+            return bounds((first - day).replace(day=1), first, "last month")
+        return None, None, f"unrecognized time phrase '{when}' (ignored)"
+
+    @staticmethod
+    def _like_pattern(term: str) -> str:
+        """Case-insensitive substring pattern with wildcards escaped (use with ESCAPE '\\')."""
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return f"%{escaped}%"
+
     def get_conversation_text(
         self,
         since: Optional[str] = None,
@@ -609,17 +694,24 @@ class SystemService:
         channel: Optional[str] = None,
         limit: int = 200,
         hours: Optional[int] = None,
+        conversation_id: Optional[str] = None,
+        query: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Return conversation message text within a time window.
 
         Args:
-            since: ISO-8601 start timestamp (inclusive). Defaults to start of today (UTC).
+            since: ISO-8601 start timestamp (inclusive). Defaults to start of today
+                in the user's timezone.
             until: ISO-8601 end timestamp (inclusive). Defaults to now.
             channel: Optional channel filter (e.g. 'webui', 'whatsapp').
             limit: Max number of messages to return (default 200, max 1000).
             hours: If set, use a rolling window of the last ``hours`` hours ending
                 now, overriding ``since`` (and ``until`` when ``until`` is unset).
                 This is what the nightly jobs use for a true "last 24 hours".
+            conversation_id: Optional conversation ID to restrict the result to a
+                single conversation.
+            query: Optional keyword filter — only messages containing ALL
+                whitespace-separated terms are returned (case-insensitive).
 
         Returns:
             Dict with messages list, metadata, and success flag.
@@ -637,8 +729,11 @@ class SystemService:
             if hours is not None:
                 since = (datetime.utcnow() - timedelta(hours=hours)).isoformat()
             elif not since:
-                since = (
-                    datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+                # Start of today in the user's timezone, expressed in the UTC
+                # format messages.timestamp uses.
+                local_now = datetime.now(self._user_timezone())
+                since = self._to_utc_iso(
+                    local_now.replace(hour=0, minute=0, second=0, microsecond=0)
                 )
             if not until:
                 until = datetime.utcnow().isoformat()
@@ -650,29 +745,27 @@ class SystemService:
             conn = self._db_manager.get_connection()
             cursor = conn.cursor()
 
+            conditions = [
+                "m.timestamp >= ?",
+                "m.timestamp <= ?",
+                "m.role IN ('user', 'assistant')",
+                "m.is_internal = 0",
+            ]
+            params: List[Any] = [since, until]
             if channel:
-                cursor.execute(
-                    """
-                    SELECT m.conversation_id,
-                           c.channel,
-                           m.role,
-                           m.content,
-                           m.timestamp
-                    FROM messages m
-                    JOIN conversations c ON c.conversation_id = m.conversation_id
-                    WHERE m.timestamp >= ?
-                      AND m.timestamp <= ?
-                      AND m.role IN ('user', 'assistant')
-                      AND m.is_internal = 0
-                      AND c.channel = ?
-                    ORDER BY m.timestamp ASC
-                    LIMIT ?
-                    """,
-                    (since, until, channel, limit),
-                )
+                conditions.append("c.channel = ?")
+                params.append(channel)
             else:
-                cursor.execute(
-                    """
+                conditions.append("c.channel != 'system'")
+            if conversation_id:
+                conditions.append("m.conversation_id = ?")
+                params.append(conversation_id)
+            for term in [t for t in (query or "").split() if t]:
+                conditions.append("LOWER(m.content) LIKE LOWER(?) ESCAPE '\\'")
+                params.append(self._like_pattern(term))
+
+            cursor.execute(
+                f"""
                     SELECT m.conversation_id,
                            c.channel,
                            m.role,
@@ -680,16 +773,12 @@ class SystemService:
                            m.timestamp
                     FROM messages m
                     JOIN conversations c ON c.conversation_id = m.conversation_id
-                    WHERE m.timestamp >= ?
-                      AND m.timestamp <= ?
-                      AND m.role IN ('user', 'assistant')
-                      AND m.is_internal = 0
-                      AND c.channel != 'system'
+                    WHERE {' AND '.join(conditions)}
                     ORDER BY m.timestamp ASC
                     LIMIT ?
                     """,
-                    (since, until, limit),
-                )
+                params + [limit],
+            )
 
             rows = cursor.fetchall()
             columns = [desc[0] for desc in cursor.description]
@@ -885,53 +974,136 @@ class SystemService:
         self,
         query: List[str],
         question: str,
-        max_conversations: int = 3,
+        max_conversations: int = 5,
         context_window: int = 10,
+        when: Optional[str] = None,
+        date_from: Optional[str] = None,
+        date_to: Optional[str] = None,
+        conversation_id: Optional[str] = None,
+        channel: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Search past conversation messages for keywords and synthesize relevant context.
 
         This tool complements unified_search (which searches indexed memory facts) by
         searching the raw message history. It finds conversations containing the query
         keywords, retrieves surrounding context, and uses a worker LLM to produce a
-        focused summary that answers the question.
+        focused summary that answers the question. Raw matching messages are also
+        returned so the caller can read the evidence directly.
 
         Args:
             query: List of search keywords provided by the main LLM.
             question: Specific question to answer from the retrieved context.
             max_conversations: Maximum number of conversations to retrieve context from.
             context_window: Number of messages to include per matched conversation.
+            when: Natural-language time filter resolved in the user's timezone
+                (e.g. 'yesterday', 'last week', 'last 3 days').
+            date_from: ISO date/datetime lower bound (user's timezone when naive).
+            date_to: ISO date/datetime upper bound (date-only means end of that day).
+            conversation_id: Restrict the search to one conversation.
+            channel: Restrict the search to one channel.
 
         Returns:
-            Dict with summary, sources list, and match counts.
+            Dict with summary, raw matches, sources list, and match counts.
         """
         if not self._db_manager:
             return {"success": False, "error": "Database not available"}
 
         try:
-            # Use the keywords directly — the main LLM already chose them.
             keywords = [kw.strip() for kw in query if kw.strip()]
+            if not keywords:
+                return {"success": False, "error": "No usable keywords in query"}
+
+            # Resolve the optional time window first so parse errors fail loudly
+            # instead of silently widening the search.
+            since_bound: Optional[str] = None
+            until_bound: Optional[str] = None
+            time_notes: List[str] = []
+            if when:
+                since_bound, until_bound, note = self._resolve_when(when)
+                time_notes.append(f"when='{when}': {note}")
+                if since_bound is None and until_bound is None:
+                    return {
+                        "success": False,
+                        "error": note,
+                        "query": ", ".join(query),
+                    }
+            if date_from:
+                try:
+                    since_bound = self._parse_date_bound(date_from)
+                except ValueError as parse_err:
+                    return {
+                        "success": False,
+                        "error": f"Could not parse date_from '{date_from}': {parse_err}",
+                        "query": ", ".join(query),
+                    }
+            if date_to:
+                try:
+                    until_bound = self._parse_date_bound(date_to, end_of_day=True)
+                except ValueError as parse_err:
+                    return {
+                        "success": False,
+                        "error": f"Could not parse date_to '{date_to}': {parse_err}",
+                        "query": ", ".join(query),
+                    }
 
             conn = self._db_manager.get_connection()
             try:
-                conditions = " OR ".join(["LOWER(m.content) LIKE LOWER(?)" for _ in keywords])
-                params: List[Any] = [f"%{kw}%" for kw in keywords]
-                params.append(max_conversations * 5)  # fetch extra candidates, trim below
+                base_conditions = [
+                    "m.role IN ('user', 'assistant')",
+                    "m.is_internal = 0",
+                ]
+                base_params: List[Any] = []
+                if since_bound:
+                    base_conditions.append("m.timestamp >= ?")
+                    base_params.append(since_bound)
+                if until_bound:
+                    base_conditions.append("m.timestamp <= ?")
+                    base_params.append(until_bound)
+                if conversation_id:
+                    base_conditions.append("m.conversation_id = ?")
+                    base_params.append(conversation_id)
+                if channel:
+                    base_conditions.append("c.channel = ?")
+                    base_params.append(channel)
+
+                def keyword_clause(kws: List[str]) -> str:
+                    return (
+                        "("
+                        + " OR ".join("LOWER(m.content) LIKE LOWER(?) ESCAPE '\\'" for _ in kws)
+                        + ")"
+                    )
+
+                # Per-keyword hit counts so the caller can see which terms matched.
+                keyword_hits: Dict[str, int] = {}
+                for kw in keywords:
+                    count_cursor = conn.execute(
+                        f"""
+                        SELECT COUNT(*)
+                        FROM messages m
+                        JOIN conversations c ON c.conversation_id = m.conversation_id
+                        WHERE {' AND '.join(base_conditions + [keyword_clause([kw])])}
+                        """,
+                        base_params + [self._like_pattern(kw)],
+                    )
+                    keyword_hits[kw] = count_cursor.fetchone()[0]
 
                 cursor = conn.execute(
                     f"""
                     SELECT DISTINCT m.conversation_id,
                            c.created_at,
                            c.channel,
+                           c.metadata,
                            MIN(m.timestamp) AS first_match_ts
                     FROM messages m
                     JOIN conversations c ON c.conversation_id = m.conversation_id
-                    WHERE m.role IN ('user', 'assistant')
-                      AND ({conditions})
+                    WHERE {' AND '.join(base_conditions + [keyword_clause(keywords)])}
                     GROUP BY m.conversation_id
                     ORDER BY first_match_ts DESC
                     LIMIT ?
                     """,
-                    params,
+                    base_params
+                    + [self._like_pattern(kw) for kw in keywords]
+                    + [max_conversations * 5],
                 )
                 rows = cursor.fetchall()
                 columns = [d[0] for d in cursor.description]
@@ -943,19 +1115,23 @@ class SystemService:
                 return {
                     "success": True,
                     "summary": "No past conversations found containing those keywords.",
+                    "matches": [],
                     "sources": [],
                     "matched_conversations": 0,
+                    "keyword_hits": keyword_hits,
+                    "time_filter": "; ".join(time_notes) or None,
                     "query": ", ".join(query),
                 }
 
             # Retrieve context messages for each matched conversation.
             conversation_contexts: List[str] = []
+            all_matches: List[Dict[str, Any]] = []
             sources: List[Dict[str, Any]] = []
 
             for conv in matched_conversations[:max_conversations]:
                 conv_id = conv["conversation_id"]
                 conv_date = (conv.get("created_at") or "")[:10]
-                channel = conv.get("channel", "unknown")
+                conv_channel = conv.get("channel", "unknown")
 
                 conn = self._db_manager.get_connection()
                 try:
@@ -965,6 +1141,7 @@ class SystemService:
                         FROM messages
                         WHERE conversation_id = ?
                           AND role IN ('user', 'assistant')
+                          AND is_internal = 0
                           AND timestamp >= ?
                         ORDER BY timestamp ASC
                         LIMIT ?
@@ -978,17 +1155,45 @@ class SystemService:
                 if not msg_rows:
                     continue
 
-                lines = [f"[Conversation {conv_date} | channel: {channel}]"]
+                lowered = [kw.lower() for kw in keywords]
+                raw_matches = [
+                    {
+                        "timestamp": ts,
+                        "role": role,
+                        "content": (content or "")[:400],
+                        "keyword_match": any(kw in (content or "").lower() for kw in lowered),
+                    }
+                    for role, content, ts in msg_rows
+                ]
+
+                lines = [f"[Conversation {conv_date} | channel: {conv_channel}]"]
                 for role, content, ts in msg_rows:
                     short_ts = (ts or "")[:16]
                     lines.append(f"{short_ts} {role.upper()}: {content}")
                 conversation_contexts.append("\n".join(lines))
 
+                title = None
+                try:
+                    metadata = json.loads(conv.get("metadata") or "null")
+                    if isinstance(metadata, dict):
+                        title = metadata.get("title")
+                except (TypeError, ValueError):
+                    title = None
+
+                all_matches.append(
+                    {
+                        "conversation_id": conv_id,
+                        "date": conv_date,
+                        "channel": conv_channel,
+                        "title": title,
+                        "matching_messages": raw_matches,
+                    }
+                )
                 sources.append(
                     {
                         "conversation_id": conv_id,
                         "date": conv_date,
-                        "channel": channel,
+                        "channel": conv_channel,
                         "messages_retrieved": len(msg_rows),
                     }
                 )
@@ -1035,8 +1240,11 @@ class SystemService:
                 return {
                     "success": True,
                     "summary": "No relevant information found in past conversations or memory index.",
+                    "matches": [],
                     "sources": sources + index_sources,
                     "matched_conversations": len(matched_conversations),
+                    "keyword_hits": keyword_hits,
+                    "time_filter": "; ".join(time_notes) or None,
                     "query": ", ".join(query),
                 }
 
@@ -1090,10 +1298,13 @@ class SystemService:
             return {
                 "success": True,
                 "summary": summary,
+                "matches": all_matches,
                 "sources": all_sources,
                 "matched_conversations": len(matched_conversations),
                 "retrieved_conversations": len(sources),
                 "memory_index_hits": len(index_sources),
+                "keyword_hits": keyword_hits,
+                "time_filter": "; ".join(time_notes) or None,
                 "query": ", ".join(query),
             }
 

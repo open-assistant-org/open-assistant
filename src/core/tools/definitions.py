@@ -1969,7 +1969,14 @@ def define_system_tools():
         Tool(
             schema=create_tool_schema(
                 name="system_get_conversation_text",
-                description="Retrieve conversation messages (user and assistant) within a given timespan. Use this to review what was discussed during a period, extract facts, or analyse communication patterns. Returns messages with role, content, timestamp, channel, and conversation_id.",
+                description=(
+                    "Retrieve conversation messages (user and assistant) within a given timespan. "
+                    "Use this to review what was discussed during a period, extract facts, or "
+                    "analyse communication patterns. Optionally restrict to a single conversation "
+                    "with conversation_id, or to messages containing specific keywords with query "
+                    "(all terms must appear). Returns messages with role, content, timestamp, "
+                    "channel, and conversation_id."
+                ),
                 parameters_model=GetConversationTextRequest,
             ),
             executor=None,
@@ -2031,11 +2038,16 @@ def define_system_tools():
                     "history. Use this whenever you need to remember something about the user "
                     "that is not in the current context — past discussions, preferences, facts, "
                     "or decisions. A worker LLM synthesises the combined results into a focused "
-                    "answer with source references (date, channel, memory index hits). "
+                    "answer with source references (date, channel, memory index hits). Raw "
+                    "matching messages are also returned so you can read the evidence directly. "
                     "You MUST provide both 'query' (a list of short, specific keywords to search "
                     "for) and 'question' (the exact question to answer from the results). "
                     "Think about what keywords would actually appear in past messages — use "
-                    "synonyms, proper nouns, or domain terms rather than conversational phrases."
+                    "synonyms, proper nouns, or domain terms rather than conversational phrases. "
+                    "Use 'when' (e.g. 'yesterday', 'last week', 'last 3 days') or 'date_from'/'date_to' "
+                    "to limit the search to the period the user is referring to, 'conversation_id' "
+                    "to search inside one known conversation, and 'channel' to restrict to one "
+                    "channel (webui, whatsapp, slack)."
                 ),
                 parameters_model=RecallConversationMemoryRequest,
             ),

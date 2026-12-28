@@ -23,11 +23,28 @@ class GetConversationTextRequest(BaseModel):
 
     since: Optional[str] = Field(
         default=None,
-        description="ISO-8601 start timestamp (inclusive). Defaults to start of today (UTC).",
+        description=(
+            "ISO-8601 start timestamp (inclusive). Defaults to start of today in the "
+            "user's timezone."
+        ),
     )
     until: Optional[str] = Field(
         default=None,
         description="ISO-8601 end timestamp (inclusive). Defaults to now.",
+    )
+    conversation_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional conversation ID to restrict the result to a single conversation "
+            "(e.g. one found via memory_recall). Omit for all conversations."
+        ),
+    )
+    query: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional keyword filter: only messages containing ALL whitespace-separated "
+            "terms are returned (case-insensitive substring match)."
+        ),
     )
     channel: Optional[str] = Field(
         default=None,
@@ -108,11 +125,45 @@ class RecallConversationMemoryRequest(BaseModel):
             "will synthesise a focused answer to this question using the matched messages."
         ),
     )
+    when: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional natural-language time filter resolved in the user's timezone, e.g. "
+            "'today', 'yesterday', 'last week', 'last 3 days', 'this month'. Use this for "
+            "phrases like 'as we discussed yesterday'. Prefer explicit date_from/date_to "
+            "when exact dates are known."
+        ),
+    )
+    date_from: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional ISO date or datetime (YYYY-MM-DD or full ISO-8601, user's timezone "
+            "when no offset given): only messages on/after this are searched."
+        ),
+    )
+    date_to: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional ISO date or datetime (user's timezone when no offset given): only "
+            "messages on/before this are searched. A date-only value means end of that day."
+        ),
+    )
+    conversation_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional conversation ID to search inside a single past conversation instead "
+            "of the whole history."
+        ),
+    )
+    channel: Optional[str] = Field(
+        default=None,
+        description="Optional channel filter, e.g. 'webui', 'whatsapp', 'slack'.",
+    )
     max_conversations: int = Field(
-        default=3,
+        default=5,
         ge=1,
         le=10,
-        description="Maximum number of past conversations to retrieve context from (default 3, max 10).",
+        description="Maximum number of past conversations to retrieve context from (default 5, max 10).",
     )
     context_window: int = Field(
         default=10,
