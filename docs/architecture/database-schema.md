@@ -296,7 +296,14 @@ missed all input/context tokens and auxiliary calls. The platform polls
 - `conversation_id`: Optional, for traceability
 - `metadata`: Flags such as `missing_usage` (provider returned no usage),
   `openrouter_cost`, `baseline` (the deploy-time seed bridging the platform's
-  lifetime watermark), and `compacted` (summary rows produced by the nightly job)
+  lifetime watermark), and `compacted` (summary rows produced by the nightly job).
+  `source` (`chat`, `slack`, `whatsapp`, `scheduled_job`, `future_task`, …) and
+  `source_id` (the job or task) say what caused the call
+
+**Diagnostics** (managed instances only): `GET /managed/diagnostics/usage`, `jobs`,
+`job-runs` and `tool-activity` let the platform's administrators see what used tokens
+and why a job failed. They select no message text, prompts, job results or tool
+arguments; error messages are scrubbed and cut to 300 characters.
 
 **Relationships**:
 - Optional many-to-one with `conversations` (nullable)

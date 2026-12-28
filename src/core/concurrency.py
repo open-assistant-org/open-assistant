@@ -64,7 +64,9 @@ async def run_llm_blocking(func: Callable[..., T], /, *args, **kwargs) -> T:
     background sub-task traffic from starving interactive requests.
     """
     loop = asyncio.get_running_loop()
-    call = functools.partial(func, *args, **kwargs)
+    # Like to_thread, carry the caller's context (usage source, current turn) into the thread
+    ctx = contextvars.copy_context()
+    call = functools.partial(ctx.run, func, *args, **kwargs)
     return await loop.run_in_executor(_llm_executor, call)
 
 

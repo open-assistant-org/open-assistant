@@ -28,6 +28,7 @@ from typing import Any, Dict, Optional
 
 from src.core.database import DatabaseManager
 from src.core.repositories.llm_consumption import LlmConsumptionRepository
+from src.core.usage_source import get_usage_source
 from src.utils.logger import get_logger
 from src.utils.token_counter import count_tokens
 
@@ -66,6 +67,16 @@ def _extract_usage(usage: Any) -> Dict[str, int]:
         "cached_tokens": cached,
         "reasoning_tokens": reasoning,
     }
+
+
+def _source_metadata() -> Dict[str, str]:
+    source = get_usage_source()
+    if source is None:
+        return {}
+    fields = {"source": source.kind}
+    if source.ref:
+        fields["source_id"] = source.ref
+    return fields
 
 
 def _estimate_prompt_tokens(messages: Optional[list], model: str) -> int:
@@ -139,7 +150,7 @@ class UsageRecorder:
 
         try:
             fields = _extract_usage(usage)
-            metadata: Dict[str, Any] = {}
+            metadata: Dict[str, Any] = dict(_source_metadata())
             if usage is None:
                 metadata["missing_usage"] = True
                 if messages:
@@ -194,7 +205,11 @@ class UsageRecorder:
                 completion_tokens=0,
                 total_tokens=0,
                 conversation_id=conversation_id,
-                metadata={"failed": True, "estimated_prompt_tokens": estimated},
+                metadata={
+                    "failed": True,
+                    "estimated_prompt_tokens": estimated,
+                    **_source_metadata(),
+                },
             )
         except Exception as e:  # noqa: BLE001 - billing must not break chat
             logger.error(f"UsageRecorder failed to record failure marker: {e}")

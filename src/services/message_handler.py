@@ -20,6 +20,7 @@ from src.core.tools.executor import ToolExecutor
 from src.core.tools.registry import get_tool_registry
 from src.core.transparency_logger import transparency_logger
 from src.core.turn_context import bind_turn
+from src.core.usage_source import source_for_message, usage_source
 from src.models.skill import Skill
 from src.services import running_turns
 from src.services.completion_gate import (
@@ -269,6 +270,45 @@ class MessageHandler:
         return response, streamed
 
     async def handle_message(
+        self,
+        message: str,
+        conversation_id: Optional[str] = None,
+        channel: str = "webui",
+        contact_identifier: Optional[str] = None,
+        max_idle_seconds: Optional[int] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        image_base64: Optional[str] = None,
+        image_mimetype: Optional[str] = None,
+        event_callback: Optional[Callable[[dict], Awaitable[None]]] = None,
+        pinned_skill: Optional[str] = None,
+        requested_tools: Optional[List[str]] = None,
+        reply_thread_ts: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Handle a user message, attributing its LLM usage to where it came from.
+
+        Sub-tasks keep the source of the request that started them. See
+        :meth:`_handle_message` for the arguments and the return value.
+        """
+        args = (
+            message,
+            conversation_id,
+            channel,
+            contact_identifier,
+            max_idle_seconds,
+            metadata,
+            image_base64,
+            image_mimetype,
+            event_callback,
+            pinned_skill,
+            requested_tools,
+            reply_thread_ts,
+        )
+        if channel == "subtask":
+            return await self._handle_message(*args)
+        with usage_source(*source_for_message(channel, metadata)):
+            return await self._handle_message(*args)
+
+    async def _handle_message(
         self,
         message: str,
         conversation_id: Optional[str] = None,

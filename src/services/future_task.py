@@ -12,6 +12,7 @@ from apscheduler.triggers.date import DateTrigger
 from dateutil import parser as dateutil_parser
 
 from src.core.repositories.future_task import FutureTaskRepository
+from src.core.usage_source import FUTURE_TASK, usage_source
 from src.services import platform_team
 from src.utils.logger import get_logger
 
@@ -348,6 +349,11 @@ class FutureTaskService:
         await task_obj
 
     async def _execute_task_logic(self, task: Dict[str, Any], execution_id: int) -> None:
+        """Run one execution, attributing its LLM usage to this task."""
+        with usage_source(FUTURE_TASK, task["task_id"]):
+            await self._execute_task_body(task, execution_id)
+
+    async def _execute_task_body(self, task: Dict[str, Any], execution_id: int) -> None:
         """Execute task with timeout, semaphore, and error handling.
 
         Args:

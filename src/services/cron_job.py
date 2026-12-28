@@ -14,6 +14,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from src.core.repositories.cron_job import CronJobRepository
+from src.core.usage_source import SCHEDULED_JOB, usage_source
 from src.services import platform_team
 from src.utils.logger import get_logger
 
@@ -297,6 +298,11 @@ class CronJobService:
             self.repo.release_execution_lock(job_id, instance_id)
 
     async def _execute_job_logic(self, job: Dict[str, Any], execution_id: int) -> None:
+        """Run one execution, attributing its LLM usage to this job."""
+        with usage_source(SCHEDULED_JOB, job["job_id"]):
+            await self._execute_job_body(job, execution_id)
+
+    async def _execute_job_body(self, job: Dict[str, Any], execution_id: int) -> None:
         """Execute job with resource management and logging.
 
         Args:

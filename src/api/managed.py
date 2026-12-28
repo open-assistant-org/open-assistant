@@ -9,10 +9,20 @@ Authentication: X-Managed-Key header must match MANAGED_API_KEY.
 """
 
 import os
-from datetime import datetime, timezone
-from typing import Any, Dict, List
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
@@ -39,6 +49,7 @@ from src.services.backup import (
     parse_bundle,
     serialize_bundle,
 )
+from src.services.diagnostics import DiagnosticsService
 from src.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -343,3 +354,73 @@ async def managed_backup_import(
     for warning in summary["warnings"]:
         logger.warning(f"Managed backup import: {warning}")
     return {"status": "imported", **summary}
+
+
+# ── Diagnostics (read-only, no conversation content) ────────────────────────
+# For the platform's administrators. See src/services/diagnostics.py for what is
+# selected and what is never read.
+
+_MAX_WINDOW = timedelta(days=92)
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _since(value: Optional[datetime], default: timedelta) -> datetime:
+    now = datetime.now(timezone.utc)
+    return max(_utc(value), now - _MAX_WINDOW) if value else now - default
+
+
+@router.get("/diagnostics/usage")
+async def diagnostics_usage(
+    start: datetime = Query(..., alias="from"),
+    end: datetime = Query(..., alias="to"),
+    step: Literal["hour", "day"] = "hour",
+    _: None = Depends(_require_managed_key),
+    db: DatabaseManager = Depends(_get_db),
+) -> Dict[str, Any]:
+    """Token usage per hour or day, model and source (chat, channel, scheduled job)."""
+    start, end = _utc(start), _utc(end)
+    if not start < end <= start + _MAX_WINDOW:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="'to' must be after 'from', at most 92 days later",
+        )
+    return await run_in_threadpool(DiagnosticsService(db).usage, start, end, step)
+
+
+@router.get("/diagnostics/jobs")
+async def diagnostics_jobs(
+    _: None = Depends(_require_managed_key),
+    db: DatabaseManager = Depends(_get_db),
+) -> Dict[str, Any]:
+    """Scheduled jobs and one-time tasks, without their prompts."""
+    return await run_in_threadpool(DiagnosticsService(db).jobs)
+
+
+@router.get("/diagnostics/job-runs")
+async def diagnostics_job_runs(
+    since: Optional[datetime] = None,
+    run_status: Optional[str] = Query(None, alias="status"),
+    job_id: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=500),
+    _: None = Depends(_require_managed_key),
+    db: DatabaseManager = Depends(_get_db),
+) -> Dict[str, Any]:
+    """Job runs since a time (default 7 days), without their results."""
+    service = DiagnosticsService(db)
+    return await run_in_threadpool(
+        service.job_runs, _since(since, timedelta(days=7)), run_status, job_id, limit
+    )
+
+
+@router.get("/diagnostics/tool-activity")
+async def diagnostics_tool_activity(
+    since: Optional[datetime] = None,
+    _: None = Depends(_require_managed_key),
+    db: DatabaseManager = Depends(_get_db),
+) -> Dict[str, Any]:
+    """Calls and failures per tool since a time (default 24 hours), without arguments."""
+    service = DiagnosticsService(db)
+    return await run_in_threadpool(service.tool_activity, _since(since, timedelta(days=1)))
