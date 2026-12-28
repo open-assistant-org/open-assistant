@@ -1109,6 +1109,19 @@ class MessageHandler:
         """
 
         base_prompt += self._temporal_context()
+        base_prompt += (
+            "# Past conversations\n"
+            "You can search your own past conversations. When the user refers to an earlier "
+            'discussion (e.g. "as we discussed yesterday" or "in the conversation about X"), '
+            "use memory_recall — pass 'when' (e.g. 'yesterday', 'last week') or "
+            "'date_from'/'date_to' for the period, plus keyword 'query' terms that would appear "
+            "in those messages; it returns the matching messages as evidence plus a synthesised "
+            "answer. To inspect a period or a specific conversation, use "
+            "system_get_conversation_text (supports 'since'/'until', 'conversation_id' and a "
+            "keyword 'query'). Do not claim you don't remember without checking these tools "
+            "first. You can also pass memory_recall to dispatch_task sub-tasks via its 'tools' "
+            "parameter if a worker needs past context.\n\n"
+        )
 
         # Add memory if available
         if context.get("memory"):
