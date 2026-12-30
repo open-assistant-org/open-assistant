@@ -11,6 +11,14 @@ keys and database stay on your own server. It is a paid feature, per connected a
 2. Open your own assistant and go to **Settings, Advanced, Platform**.
 3. Paste the code and choose **Connect**.
 
+## What stays yours to run
+
+- **Model, updates and backups.** The platform does not meter, update or back up your assistant.
+- **Keys.** Bring your own for web search, transcription, OCR and Google. The platform's are never
+  sent to your server.
+- **Artifacts** open on your own network only, not on the platform.
+- **Restart** is done on your server.
+
 ## Network
 
 Your assistant only dials out. No inbound rule, public IP, DNS record or certificate is needed.
@@ -43,6 +51,11 @@ subscription: choose **Disconnect** on the Team page of the platform for that.
 
 ## Troubleshooting
 
+- *This code has expired or was already used*: create a new one on the Team page.
+- *No Platform card on the Advanced tab*: update Open Assistant; the card is also hidden on
+  assistants the platform runs.
+- *Offline on the platform, fine at home*: check this card says **Connected**. If it does not, look
+  for "platform" in the log.
 - *Can't reach connect.open-assistant.org*: allow outbound 443 in your firewall or proxy.
 - *Paused*: there is a payment problem in the team. Everything keeps working locally.
 - *Another copy is connected*: a restored backup is running somewhere else. Disconnect one.
