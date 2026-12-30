@@ -1,4 +1,4 @@
-"""Team channel for managed instances, through the ``platform`` MCP server.
+"""Team channel for instances on the platform (managed or connected), through the ``platform`` MCP server.
 
 A managed instance cannot link WhatsApp or Slack. Its team channel is a tool of the
 ``platform`` MCP server configured on the instance; this module calls that server's
@@ -12,6 +12,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Optional
 
+from src.services.platform_connect import is_connected
 from src.utils.settings import settings_truthy
 
 UNAVAILABLE = "The team channel is not available on this instance."
@@ -30,7 +31,8 @@ def bind(mcp_service: Any) -> None:
 
 
 def enabled(settings_repo: Any) -> bool:
-    if not settings_repo or not os.getenv("MANAGED_API_KEY") or _service is None:
+    on_platform = os.getenv("MANAGED_API_KEY") or is_connected(settings_repo)
+    if not settings_repo or not on_platform or _service is None:
         return False
     if not settings_truthy(settings_repo.get(f"mcp.{SERVER_ID}.enabled")):
         return False

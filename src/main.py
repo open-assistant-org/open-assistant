@@ -39,6 +39,7 @@ from src.api.settings import router as settings_router
 from src.api.skills import router as skills_router
 from src.api.slack import router as slack_router
 from src.api.plugins import router as plugins_router
+from src.api.platform import router as platform_router
 from src.api.mcp import router as mcp_router
 from src.api.google_news import router as google_news_router
 from src.api.yahoo_finance import router as yahoo_finance_router
@@ -497,6 +498,17 @@ async def lifespan(app: FastAPI):
                 f"[Slack] Socket Mode not started (enabled={slack_enabled}, app_token={'configured' if slack_app_token else 'not configured'})"
             )
 
+        # Connection to the Open Assistant Platform: outbound only, and off until a
+        # connection code is entered on the settings page
+        from src.services.platform_connect import PlatformConnect
+
+        app.state.platform_connect = PlatformConnect(
+            settings_repo,
+            credentials_repo,
+            local_port=int(os.getenv("PLATFORM_LOCAL_PORT", "8080")),
+        )
+        app.state.platform_connect.start()
+
         yield
 
     except Exception as e:
@@ -508,6 +520,8 @@ async def lifespan(app: FastAPI):
         # Close Slack Socket Mode connection
         if hasattr(app.state, "slack_socket_handler"):
             app.state.slack_socket_handler.close()
+        if hasattr(app.state, "platform_connect"):
+            await app.state.platform_connect.stop()
         # Close browser session
         if hasattr(app.state, "browser_service"):
             try:
@@ -604,6 +618,7 @@ def create_app() -> FastAPI:
     app.include_router(skills_router)
     app.include_router(slack_router)
     app.include_router(plugins_router)
+    app.include_router(platform_router)
     app.include_router(mcp_router)
     app.include_router(google_news_router)
     app.include_router(yahoo_finance_router)
