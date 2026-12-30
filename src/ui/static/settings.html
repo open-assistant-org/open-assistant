@@ -267,6 +267,42 @@
                     </div>
                 </div>
 
+                <div class="settings-section" id="section-platform" hidden>
+                    <div class="section-title-row">
+                        <div>
+                            <h3 class="section-title">Platform</h3>
+                            <p class="text-muted" id="platform-intro">
+                                Use this assistant on the Open Assistant Platform with your team. It connects
+                                out on port 443, so no port is opened here. Your model, keys and database stay
+                                on this server. Messages opened on the platform pass through its servers.
+                            </p>
+                        </div>
+                        <span class="badge" id="platform-badge" hidden></span>
+                    </div>
+
+                    <div id="platform-connect-form" hidden>
+                        <div class="form-group">
+                            <label class="form-label" for="platform-code">Connection code</label>
+                            <input type="text" id="platform-code" class="form-input" autocomplete="off"
+                                placeholder="XXXX-XXXX" maxlength="32" aria-describedby="platform-code-hint" />
+                            <small class="form-hint" id="platform-code-hint">Create one on the platform: Team, then Connect your own.</small>
+                        </div>
+                        <div class="alert alert-danger" id="platform-error" role="alert" hidden></div>
+                        <div class="settings-actions">
+                            <button class="btn btn-primary" id="platform-connect-btn" onclick="platformCard.connect()">Connect</button>
+                        </div>
+                    </div>
+
+                    <div id="platform-connected" hidden>
+                        <p id="platform-summary"></p>
+                        <div class="alert alert-warning" id="platform-warning" hidden></div>
+                        <div class="settings-actions">
+                            <button class="btn btn-secondary" onclick="platformCard.disconnect()">Disconnect</button>
+                            <a class="btn btn-secondary" id="platform-open" target="_blank" rel="noopener">Open the platform</a>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="settings-section" id="section-backup">
                     <h3 class="section-title">Backup & Migration</h3>
                     <p class="text-muted">
@@ -656,6 +692,7 @@
     <script src="/static/js/components.js"></script>
     <script src="/static/js/common.js"></script>
     <script src="/static/js/settings.js"></script>
+    <script src="/static/js/platform-card.js"></script>
     <script src="/static/js/pwa.js"></script>
     <script>
         // Initialize on page load

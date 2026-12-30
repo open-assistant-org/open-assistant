@@ -90,6 +90,7 @@ nav:
       - Configuration: setup/configuration.md
       - Development: setup/development.md
       - Backup & Migration: setup/backup-and-migration.md
+      - Open Assistant Platform: setup/open-assistant-platform.md
   - Development Checklist: development-checklist.md
   - Design System: design-system.md
   - Architecture:
