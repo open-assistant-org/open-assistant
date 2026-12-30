@@ -67,7 +67,7 @@ Ask for a web page, dashboard, or document and the assistant saves it as an **ar
 
 ## 🔋 Highlights
 
-- 🔒 **Private by design** — Single-user, single-container, self-hosted. Credentials are encrypted at rest, and your data never leaves your machine unless you [connect it to the platform](docs/setup/open-assistant-platform.md).
+- 🔒 **Private by design** — Single-user, single-container, self-hosted. Credentials are encrypted at rest, and your data never leaves your machine.
 - 🧠 **A team, not a chatbot** — 10 built-in agents, 165+ tools, and a coordinator that knows who to call. Create your own agents in the UI.
 - 🔓 **No lock-in** — Bring your own brain: OpenRouter, Anthropic, Groq, Mistral, or run fully offline with [Ollama](https://docs.open-assistant.org/integrations/llm-providers/) / vLLM.
 - ⏰ **Works while you sleep** — Recurring scheduled tasks and one-off tasks. A nightly job even maintains your assistant's memory and personality.
